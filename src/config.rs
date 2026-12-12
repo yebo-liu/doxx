@@ -9,6 +9,16 @@ use crate::keymap::{Action, KeyBinding, Keymap, KeymapPreset};
 pub struct Config {
     #[serde(default)]
     pub keymap: KeymapConfig,
+    #[serde(default)]
+    pub display: DisplayConfig,
+}
+
+/// [display] max_width = 100: keep the text column at most this many columns wide,
+/// centred in the window (unset or 0: use the whole window).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DisplayConfig {
+    #[serde(default)]
+    pub max_width: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

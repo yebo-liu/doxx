@@ -50,6 +50,7 @@ pub struct App {
     pub image_protocols: ImageProtocols,
     pub layout_cache: LayoutCache,
     pub keymap: Keymap,
+    pub max_width: Option<u16>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -103,6 +104,7 @@ impl App {
             color_enabled: cli.color,
             image_picker: None,
             keymap: config.build_keymap(),
+            max_width: config.display.max_width.filter(|w| *w > 0),
             image_protocols: Vec::new(),
             layout_cache: LayoutCache::new(),
         };
@@ -662,8 +664,16 @@ fn render_document(f: &mut Frame, area: Rect, app: &mut App) {
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Blue));
 
-    let inner = block.inner(area);
+    let mut inner = block.inner(area);
     f.render_widget(block, area);
+
+    // Optional reading-width limit: centre a narrower text column
+    if let Some(max) = app.max_width {
+        if inner.width > max {
+            inner.x += (inner.width - max) / 2;
+            inner.width = max;
+        }
+    }
 
     // Use DocumentWidget for unified rendering with proper text wrapping + images
     let mut doc_widget = DocumentWidget::new(&app.document.elements[..])
