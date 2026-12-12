@@ -19,6 +19,10 @@ pub struct Config {
 pub struct DisplayConfig {
     #[serde(default)]
     pub max_width: Option<u16>,
+    /// [display] images = true: show figures inline in the viewer without
+    /// passing --images (--no-images still turns them off).
+    #[serde(default)]
+    pub images: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

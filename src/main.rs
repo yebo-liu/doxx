@@ -109,7 +109,7 @@ enum ConfigCommands {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
 
     // Handle debug terminal command
     if cli.debug_terminal {
@@ -158,6 +158,10 @@ async fn main() -> Result<()> {
     if !file_path.exists() {
         anyhow::bail!("File not found: {}", file_path.display());
     }
+
+    // Figures: --images, or [display] images = true in config (viewer only, so
+    // exports stay unchanged); --no-images wins over both.
+    cli.images = !cli.no_images && (cli.images || (cfg.display.images && cli.export.is_none()));
 
     let image_options = document::ImageOptions {
         enabled: cli.images,
