@@ -119,7 +119,7 @@ impl App {
 
         // CLI options override saved state
         if cli.outline {
-            app.current_view = ViewMode::Outline;
+            app.open_outline();
         }
 
         if let Some(search) = &cli.search {
@@ -183,6 +183,29 @@ impl App {
         }
 
         self.image_picker = Some(picker);
+    }
+
+    /// Show the outline with the heading of the current reading position selected.
+    pub fn open_outline(&mut self) {
+        let outline = crate::document::generate_outline(&self.document);
+        let here = outline
+            .iter()
+            .rposition(|item| item.element_index <= self.scroll_offset)
+            .unwrap_or(0);
+        self.outline_state
+            .select(if outline.is_empty() { None } else { Some(here) });
+        self.current_view = ViewMode::Outline;
+    }
+
+    /// Move the outline selection by `delta` headings, clamped to the list.
+    pub fn outline_move(&mut self, delta: isize) {
+        let len = crate::document::generate_outline(&self.document).len();
+        if len == 0 {
+            return;
+        }
+        let current = self.outline_state.selected().unwrap_or(0) as isize;
+        let next = (current + delta).clamp(0, len as isize - 1) as usize;
+        self.outline_state.select(Some(next));
     }
 
     pub fn next_search_result(&mut self) {
@@ -548,12 +571,7 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Resul
                                     app.scroll_up();
                                 }
                             }
-                            ViewMode::Outline => {
-                                let selected = app.outline_state.selected().unwrap_or(0);
-                                if selected > 0 {
-                                    app.outline_state.select(Some(selected - 1));
-                                }
-                            }
+                            ViewMode::Outline => app.outline_move(-1),
                             ViewMode::Search => app.prev_search_result(),
                             _ => {}
                         }
@@ -566,14 +584,7 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Resul
                                     app.scroll_down();
                                 }
                             }
-                            ViewMode::Outline => {
-                                let selected = app.outline_state.selected().unwrap_or(0);
-                                if selected + 1
-                                    < crate::document::generate_outline(&app.document).len()
-                                {
-                                    app.outline_state.select(Some(selected + 1));
-                                }
-                            }
+                            ViewMode::Outline => app.outline_move(1),
                             ViewMode::Search => app.next_search_result(),
                             _ => {}
                         }
@@ -590,6 +601,29 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Resul
 
 /// Returns true if the app should quit.
 fn handle_action(app: &mut App, action: Action) -> bool {
+    // In the outline, movement keys move the selection (not the hidden page)
+    if matches!(app.current_view, ViewMode::Outline) {
+        let step = match action {
+            Action::ScrollUp => Some(-1),
+            Action::ScrollDown => Some(1),
+            Action::HalfPageUp => Some(-5),
+            Action::HalfPageDown => Some(5),
+            Action::PageUp => Some(-10),
+            Action::PageDown => Some(10),
+            Action::GotoStart => Some(isize::MIN / 2),
+            Action::GotoEnd => Some(isize::MAX / 2),
+            _ => None,
+        };
+        if let Some(step) = step {
+            app.outline_move(step);
+            return false;
+        }
+        if action == Action::ToggleOutline {
+            app.current_view = ViewMode::Document;
+            return false;
+        }
+    }
+
     match action {
         Action::Quit => return true,
         Action::Escape => match app.current_view {
@@ -610,7 +644,7 @@ fn handle_action(app: &mut App, action: Action) -> bool {
         Action::GotoEnd => {
             app.scroll_offset = app.document.elements.len().saturating_sub(1);
         }
-        Action::ToggleOutline => app.current_view = ViewMode::Outline,
+        Action::ToggleOutline => app.open_outline(),
         Action::EnterSearch => app.current_view = ViewMode::Search,
         Action::ToggleHelp => app.show_help = !app.show_help,
         Action::ToggleSearchState => app.toggle_search_state(),
