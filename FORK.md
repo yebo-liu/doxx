@@ -1,0 +1,54 @@
+# yebo-liu/doxx: personal fork of bgreenwell/doxx
+
+This fork carries changes that upstream doesn't have yet. The installed
+`doxx` (`~/.cargo/bin/doxx`, ahead of Homebrew's on PATH) is built from the
+`yebo` branch.
+
+## Branches
+
+- `yebo`: upstream's `devel` plus our commits, kept as a short stack on top.
+  This is the fork's default branch.
+- `devel`, `main`: untouched mirrors of upstream.
+
+Remotes: `origin` = github.com/yebo-liu/doxx, `upstream` = github.com/bgreenwell/doxx.
+
+## Our changes
+
+| Commit | Change | Config |
+|---|---|---|
+| Fix uppercase key bindings | `G`, `N`, `H`, `L` never matched (Shift mismatch) | none |
+| `[display] max_width` | Caps and centres the text column | `max_width = 100` |
+| `[display] images` | Figures on without `--images`; `--no-images` works | `images = true` |
+| Figure sizing | Figures fill the column at their real aspect ratio, not 15x80 | none |
+
+Config file: `~/Library/Application Support/doxx/config.toml`.
+
+## Sync with upstream
+
+```sh
+git fetch upstream
+git rebase upstream/devel        # on branch yebo; fix conflicts, then
+cargo test && cargo install --path . --locked --force
+git push --force-with-lease origin yebo
+```
+
+Drop a commit from the stack once upstream ships the same fix.
+
+## Build and install
+
+```sh
+cargo build --release
+cargo test
+cargo install --path . --locked --force   # puts it in ~/.cargo/bin/doxx
+```
+
+`target/` is marked Dropbox-ignored (`xattr -w com.dropbox.ignored 1 target`);
+re-run that if the folder is deleted and rebuilt.
+
+## Testing the TUI without opening a window
+
+Drive it in a pseudo-terminal with pyte (`uv run --with pyte`). For kitty image
+detection the harness must answer the queries doxx sends: `_Gi=31...a=q` with
+`\e_Gi=31;OK\e\\`, `\e[16t` with a cell size such as `\e[6;20;10t`, `\e[c`,
+`\e[6n` and `\e[5n` (with `\e[0n`). Without the `5n` reply, detection falls back
+to half-block images.
