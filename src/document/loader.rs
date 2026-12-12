@@ -139,7 +139,7 @@ fn build_image_extractor(
         return Ok(None);
     }
     let mut extractor = ImageExtractor::new()?;
-    extractor.extract_images_from_docx(file_path)?;
+    extractor.extract_by_relationship(file_path)?;
     Ok(Some(extractor))
 }
 
@@ -223,32 +223,29 @@ fn extract_inline_images(
     for child in &para.children {
         if let docx_rs::ParagraphChild::Run(run) = child {
             for run_child in &run.children {
-                if let docx_rs::RunChild::Drawing(_drawing) = run_child {
-                    // Create an Image element with consistent ordering
-                    if let Some(extractor) = image_extractor {
-                        let images = extractor.get_extracted_images_sorted();
-                        if !images.is_empty() {
-                            // Count images processed so far to maintain document order
-                            let image_count = elements
-                                .iter()
-                                .filter(|e| matches!(e, DocumentElement::Image { .. }))
-                                .count();
-
-                            // Only create Image element if we have an actual image file available
-                            if image_count < images.len() {
-                                let (_, image_path) = &images[image_count];
-
-                                elements.push(DocumentElement::Image {
-                                    description: format!("Image {}", image_count + 1),
-                                    width: None,
-                                    height: None,
-                                    relationship_id: None,
-                                    image_path: Some(image_path.clone()),
-                                });
-                            }
-                        }
-                    }
-                }
+                let docx_rs::RunChild::Drawing(drawing) = run_child else {
+                    continue;
+                };
+                let Some(docx_rs::DrawingData::Pic(pic)) = &drawing.data else {
+                    continue;
+                };
+                let Some(extractor) = image_extractor else {
+                    continue;
+                };
+                // Match the drawing to its own figure through its relationship id
+                // (r:embed); figures we could not extract show a text placeholder.
+                let number = elements
+                    .iter()
+                    .filter(|e| matches!(e, DocumentElement::Image { .. }))
+                    .count()
+                    + 1;
+                elements.push(DocumentElement::Image {
+                    description: format!("Image {number}"),
+                    width: None,
+                    height: None,
+                    relationship_id: Some(pic.id.clone()),
+                    image_path: extractor.get_image_path(&pic.id).cloned(),
+                });
             }
         }
     }

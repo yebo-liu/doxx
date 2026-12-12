@@ -216,8 +216,10 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Start terminal UI
-    ui::run_viewer(document, &cli, &cfg).await?;
+    // Start terminal UI; the figures extracted for it are only needed while it runs
+    let result = ui::run_viewer(document, &cli, &cfg).await;
+    image_extractor::remove_run_dir();
+    result?;
 
     Ok(())
 }
