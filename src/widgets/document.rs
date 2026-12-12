@@ -38,6 +38,7 @@ pub struct DocumentWidget<'a> {
     color_enabled: bool,
     search_results: &'a [SearchResult],
     current_search_index: usize,
+    image_aspects: &'a [f32],
 }
 
 impl<'a> DocumentWidget<'a> {
@@ -49,6 +50,23 @@ impl<'a> DocumentWidget<'a> {
             color_enabled: false,
             search_results: &[],
             current_search_index: 0,
+            image_aspects: &[],
+        }
+    }
+
+    /// Rows per column of width for each figure, in document order
+    pub fn image_aspects(mut self, aspects: &'a [f32]) -> Self {
+        self.image_aspects = aspects;
+        self
+    }
+
+    /// Height in rows for a figure drawn across the text column: true aspect
+    /// ratio, but never taller than the window minus room for its caption.
+    fn image_rows(&self, idx: usize, area: Rect) -> u16 {
+        let max_rows = area.height.saturating_sub(3).max(3);
+        match self.image_aspects.get(idx) {
+            Some(aspect) => ((area.width as f32 * aspect).round() as u16).clamp(3, max_rows),
+            None => 15.min(max_rows),
         }
     }
 
@@ -677,7 +695,7 @@ impl<'a> DocumentWidget<'a> {
         let visible_elements = self.elements.iter().enumerate().skip(self.scroll_offset);
 
         // Track image positions and protocol indices for rendering
-        let mut images_to_render: Vec<(u16, usize)> = Vec::new(); // (y_position, protocol_index)
+        let mut images_to_render: Vec<(u16, usize, u16)> = Vec::new(); // (y_position, protocol_index, rows)
         let mut protocol_idx = 0;
 
         // Render each visible element
@@ -752,7 +770,8 @@ impl<'a> DocumentWidget<'a> {
                     if image_path.is_some() && protocol_idx < image_protocols.len() {
                         // Store image position for rendering after text
                         let image_y = current_y;
-                        images_to_render.push((image_y, protocol_idx));
+                        let rows = self.image_rows(protocol_idx, area);
+                        images_to_render.push((image_y, protocol_idx, rows));
 
                         // Reserve space for the image
                         Self::render_image_placeholder(
@@ -761,7 +780,7 @@ impl<'a> DocumentWidget<'a> {
                             buf,
                             &mut current_y,
                             self.color_enabled,
-                            15, // Standard image height
+                            rows,
                         );
 
                         protocol_idx += 1;
@@ -837,15 +856,15 @@ impl<'a> DocumentWidget<'a> {
         }
 
         // Now render all images using Frame (after text has been rendered to buffer)
-        for (y_pos, proto_idx) in images_to_render {
+        for (y_pos, proto_idx, rows) in images_to_render {
             if let Some(protocol) = image_protocols.get_mut(proto_idx) {
                 // Ensure image is within visible area
                 if y_pos < area.y + area.height {
                     let img_rect = Rect {
                         x: area.x,
                         y: y_pos,
-                        width: area.width.min(80),
-                        height: 15.min(area.y + area.height - y_pos),
+                        width: area.width,
+                        height: rows.min(area.y + area.height - y_pos),
                     };
 
                     let image_widget = StatefulImage::new();

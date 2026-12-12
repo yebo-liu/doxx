@@ -48,6 +48,8 @@ pub struct App {
     pub color_enabled: bool,
     pub image_picker: Option<Picker>,
     pub image_protocols: ImageProtocols,
+    /// Terminal rows per column of width for each figure (keeps its aspect ratio).
+    pub image_aspects: Vec<f32>,
     pub layout_cache: LayoutCache,
     pub keymap: Keymap,
     pub max_width: Option<u16>,
@@ -106,6 +108,7 @@ impl App {
             keymap: config.build_keymap(),
             max_width: config.display.max_width.filter(|w| *w > 0),
             image_protocols: Vec::new(),
+            image_aspects: Vec::new(),
             layout_cache: LayoutCache::new(),
         };
 
@@ -152,6 +155,14 @@ impl App {
         #[cfg(not(unix))]
         let picker = Picker::halfblocks();
 
+        // Cell size in pixels, to turn an image's pixel aspect into rows per column
+        let (cell_w, cell_h) = picker.font_size();
+        let cell_ratio = if cell_w > 0 && cell_h > 0 {
+            cell_w as f32 / cell_h as f32
+        } else {
+            0.5
+        };
+
         // Process all images in the document
         for element in &self.document.elements {
             if let DocumentElement::Image {
@@ -162,6 +173,8 @@ impl App {
                 // Try to load and create protocol for each image
                 if let Ok(img) = image::ImageReader::open(path) {
                     if let Ok(dyn_img) = img.decode() {
+                        let (w, h) = (dyn_img.width().max(1), dyn_img.height().max(1));
+                        self.image_aspects.push(h as f32 / w as f32 * cell_ratio);
                         let protocol = picker.new_resize_protocol(dyn_img);
                         self.image_protocols.push(protocol);
                     }
@@ -680,6 +693,7 @@ fn render_document(f: &mut Frame, area: Rect, app: &mut App) {
         .scroll_offset(app.scroll_offset)
         .color_enabled(app.color_enabled)
         .search_results(&app.search_results[..])
+        .image_aspects(&app.image_aspects[..])
         .current_search_index(app.current_search_index);
 
     // Render the document content (text + images in single pass)
