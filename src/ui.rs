@@ -2,7 +2,8 @@ use anyhow::Result;
 use arboard::Clipboard;
 use crossterm::{
     event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, MouseEventKind,
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+        MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -491,7 +492,13 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Resul
 
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
-                let binding = KeyBinding::new(key.code, key.modifiers);
+                // Terminals report Shift with uppercase letters (G, N, H, L); bindings
+                // store them without it, so drop Shift for character keys.
+                let modifiers = match key.code {
+                    KeyCode::Char(_) => key.modifiers - KeyModifiers::SHIFT,
+                    _ => key.modifiers,
+                };
+                let binding = KeyBinding::new(key.code, modifiers);
                 let action = app.keymap.get_action(&binding);
 
                 // In search mode, unbound character keys append to the query
