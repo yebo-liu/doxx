@@ -1,0 +1,207 @@
+//! Vim key handling: turns key events into reader commands.
+//!
+//! The parser knows nothing about the document or the terminal. It reads keys,
+//! tracks counts and multi-key prefixes, and emits [`Command`]s that the reader
+//! applies. See `docs/superpowers/specs/2026-12-15-reading-core-design.md`.
+
+mod parser;
+
+pub use parser::VimParser;
+
+/// `f`, `F`, `t`, `T`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindKind {
+    /// `f`: forward, onto the character.
+    F,
+    /// `F`: backward, onto the character.
+    BackF,
+    /// `t`: forward, just before the character.
+    T,
+    /// `T`: backward, just after the character.
+    BackT,
+}
+
+impl FindKind {
+    pub fn reversed(self) -> Self {
+        match self {
+            FindKind::F => FindKind::BackF,
+            FindKind::BackF => FindKind::F,
+            FindKind::T => FindKind::BackT,
+            FindKind::BackT => FindKind::T,
+        }
+    }
+
+    pub fn forward(self) -> bool {
+        matches!(self, FindKind::F | FindKind::T)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Motion {
+    Left,
+    Right,
+    Up,
+    Down,
+    /// `0`: first cell of the screen line.
+    LineStart,
+    /// `^`: first non-blank cell of the screen line.
+    FirstNonBlank,
+    /// `$`: last cell of the screen line.
+    LineEnd,
+    WordFwd {
+        big: bool,
+    },
+    WordBack {
+        big: bool,
+    },
+    WordEnd {
+        big: bool,
+    },
+    /// `ge` / `gE`.
+    WordEndBack {
+        big: bool,
+    },
+    Find {
+        kind: FindKind,
+        c: char,
+    },
+    /// `;` (same direction) and `,` (reverse).
+    RepeatFind {
+        reverse: bool,
+    },
+    SentenceFwd,
+    SentenceBack,
+    ParaFwd,
+    ParaBack,
+    /// `]]`
+    SectionFwd,
+    /// `[[`
+    SectionBack,
+    /// `gg`; with a count, that line.
+    FileStart,
+    /// `G`; with a count, that line.
+    FileEnd,
+    /// `{n}%`
+    Percent,
+    /// `H`
+    WindowTop,
+    /// `M`
+    WindowMiddle,
+    /// `L`
+    WindowBottom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scroll {
+    /// `Ctrl-e`
+    LineDown,
+    /// `Ctrl-y`
+    LineUp,
+    /// `Ctrl-d`, `d`
+    HalfDown,
+    /// `Ctrl-u`, `u`
+    HalfUp,
+    /// `Ctrl-f`, `Space`, PageDown
+    PageDown,
+    /// `Ctrl-b`, PageUp
+    PageUp,
+    /// `zz`
+    CursorCenter,
+    /// `zt`
+    CursorTop,
+    /// `zb`
+    CursorBottom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextObject {
+    Word { around: bool, big: bool },
+    Sentence { around: bool },
+    Paragraph { around: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YankTarget {
+    Motion(Motion),
+    /// `yy`
+    Line,
+    Object(TextObject),
+    /// `y` in visual mode.
+    Selection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisualKind {
+    Char,
+    Line,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Move {
+        motion: Motion,
+        count: Option<usize>,
+    },
+    Scroll {
+        scroll: Scroll,
+        count: Option<usize>,
+    },
+    Yank {
+        target: YankTarget,
+        count: Option<usize>,
+    },
+    /// `i`/`a` + object in visual mode: select it.
+    SelectObject(TextObject),
+    /// `v` / `V`: enter, switch or leave visual mode.
+    Visual(VisualKind),
+    /// `o` in visual mode.
+    SwapVisualEnds,
+    /// `/` (forward) and `?` (backward).
+    StartSearch {
+        forward: bool,
+    },
+    /// `n` (reverse = false) and `N` (reverse = true).
+    SearchNext {
+        reverse: bool,
+        count: Option<usize>,
+    },
+    /// `*` (forward) and `#` (backward).
+    SearchWord {
+        forward: bool,
+        count: Option<usize>,
+    },
+    /// `m{a-z}`
+    SetMark(char),
+    /// `'x` (exact = false, line start) and `` `x `` (exact = true).
+    /// `'` and `` ` `` as the mark mean the position before the last jump.
+    JumpMark {
+        mark: char,
+        exact: bool,
+    },
+    /// `Ctrl-o`
+    JumpOlder {
+        count: Option<usize>,
+    },
+    /// `Ctrl-i` / Tab
+    JumpNewer {
+        count: Option<usize>,
+    },
+    /// Hide or show search highlights (legacy presets' `S`).
+    ClearHighlight,
+    Escape,
+    Quit,
+    ToggleOutline,
+    ToggleHelp,
+    /// Copy the whole document (legacy presets' `c`).
+    CopyDocument,
+}
+
+/// Result of feeding one key to the parser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Feed {
+    /// More keys needed; the string is what has been typed so far (for the status row).
+    Pending(String),
+    Command(Command),
+    /// The key (or sequence) means nothing; pending state was cleared.
+    Ignored,
+}

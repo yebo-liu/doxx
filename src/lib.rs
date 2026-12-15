@@ -12,6 +12,7 @@ pub mod export;
 pub mod image_extractor;
 pub mod keymap;
 pub mod terminal_image;
+pub mod vim;
 pub mod widgets;
 
 /// Export format options
