@@ -12,21 +12,30 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use crate::ui::ViewMode;
+use crate::layout::TextPos;
 
 /// State for a single document
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocumentState {
-    /// Last scroll position (element index)
+    /// Element index of the reading position (older versions saved only this)
     pub scroll_offset: usize,
     /// Last search query
     pub last_search: String,
-    /// Last view mode (Document, Outline, Search)
-    #[serde(skip)]
-    pub view_mode: ViewMode,
     /// When this document was last accessed
     #[serde(default = "SystemTime::now")]
     pub last_accessed: SystemTime,
+    /// Cursor position in the text
+    #[serde(default)]
+    pub pos: Option<TextPos>,
+    /// Text at the top of the window
+    #[serde(default)]
+    pub top_pos: Option<TextPos>,
+    /// Marks a-z
+    #[serde(default)]
+    pub marks: HashMap<char, TextPos>,
+    /// Recent searches, oldest first
+    #[serde(default)]
+    pub search_history: Vec<String>,
 }
 
 impl Default for DocumentState {
@@ -34,8 +43,11 @@ impl Default for DocumentState {
         Self {
             scroll_offset: 0,
             last_search: String::new(),
-            view_mode: ViewMode::Document,
             last_accessed: SystemTime::now(),
+            pos: None,
+            top_pos: None,
+            marks: HashMap::new(),
+            search_history: Vec::new(),
         }
     }
 }
@@ -149,8 +161,7 @@ mod tests {
         let state = DocumentState {
             scroll_offset: 42,
             last_search: "test".to_string(),
-            view_mode: ViewMode::Search,
-            last_accessed: SystemTime::now(),
+            ..DocumentState::default()
         };
 
         manager.set_state(&path, state.clone());
@@ -168,10 +179,8 @@ mod tests {
         // Create a state with an old timestamp
         let old_time = SystemTime::now() - Duration::from_secs(100 * 24 * 60 * 60); // 100 days ago
         let state = DocumentState {
-            scroll_offset: 0,
-            last_search: String::new(),
-            view_mode: ViewMode::Document,
             last_accessed: old_time,
+            ..DocumentState::default()
         };
 
         manager.set_state(&path, state);
@@ -182,6 +191,32 @@ mod tests {
 
         // Old entry should be removed
         assert_eq!(manager.documents.len(), 0);
+    }
+
+    #[test]
+    fn reading_position_round_trips() {
+        let mut state = DocumentState {
+            pos: Some(TextPos { block: 7, ch: 12 }),
+            top_pos: Some(TextPos { block: 6, ch: 0 }),
+            search_history: vec!["pole".into()],
+            ..DocumentState::default()
+        };
+        state.marks.insert('a', TextPos { block: 3, ch: 1 });
+        let json = serde_json::to_string(&state).unwrap();
+        let back: DocumentState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.pos, state.pos);
+        assert_eq!(back.top_pos, state.top_pos);
+        assert_eq!(back.marks, state.marks);
+        assert_eq!(back.search_history, state.search_history);
+    }
+
+    #[test]
+    fn old_state_without_position_loads() {
+        let json = r#"{"scroll_offset": 9, "last_search": "x"}"#;
+        let state: DocumentState = serde_json::from_str(json).unwrap();
+        assert_eq!(state.scroll_offset, 9);
+        assert!(state.pos.is_none());
+        assert!(state.marks.is_empty());
     }
 
     #[test]

@@ -23,6 +23,29 @@ pub struct DisplayConfig {
     /// passing --images (--no-images still turns them off).
     #[serde(default)]
     pub images: bool,
+    /// [display] scrolloff = 5: lines kept visible above and below the cursor.
+    #[serde(default)]
+    pub scrolloff: Option<u16>,
+    /// [display] smooth_scroll = true: animate page moves.
+    #[serde(default)]
+    pub smooth_scroll: Option<bool>,
+    /// [display] restore_position = true: reopen a document where you left it.
+    #[serde(default)]
+    pub restore_position: Option<bool>,
+}
+
+impl DisplayConfig {
+    pub fn scrolloff(&self) -> u16 {
+        self.scrolloff.unwrap_or(5)
+    }
+
+    pub fn smooth_scroll(&self) -> bool {
+        self.smooth_scroll.unwrap_or(true)
+    }
+
+    pub fn restore_position(&self) -> bool {
+        self.restore_position.unwrap_or(true)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,7 +60,7 @@ pub struct KeymapConfig {
 }
 
 fn default_preset() -> String {
-    "default".to_string()
+    "vim".to_string()
 }
 
 impl Default for KeymapConfig {
@@ -77,24 +100,35 @@ impl Config {
     }
 
     /// Build a Keymap from this config (preset + custom overrides).
-    pub fn build_keymap(&self) -> Keymap {
-        let preset = match self.keymap.preset.as_str() {
-            "vim" => KeymapPreset::Vim,
+    pub fn preset(&self) -> KeymapPreset {
+        match self.keymap.preset.as_str() {
+            "default" => KeymapPreset::Default,
             "less" => KeymapPreset::Less,
-            _ => KeymapPreset::Default,
-        };
+            _ => KeymapPreset::Vim,
+        }
+    }
 
-        let mut km = Keymap::from_preset(preset);
+    pub fn build_keymap(&self) -> Keymap {
+        let mut km = Keymap::from_preset(self.preset());
+        for (key, action) in self.custom_bindings() {
+            km.bind(key, action);
+        }
+        km
+    }
 
+    /// Only the `[keymap.custom]` overrides (invalid entries are reported and skipped).
+    pub fn custom_bindings(&self) -> HashMap<KeyBinding, Action> {
+        let mut out = HashMap::new();
         for (key_str, action_str) in &self.keymap.custom {
             match (KeyBinding::parse_key(key_str), action_str.parse::<Action>()) {
-                (Ok(key), Ok(action)) => km.bind(key, action),
+                (Ok(key), Ok(action)) => {
+                    out.insert(key, action);
+                }
                 (Err(e), _) => eprintln!("doxx config: invalid key {:?}: {e}", key_str),
                 (_, Err(e)) => eprintln!("doxx config: invalid action {:?}: {e}", action_str),
             }
         }
-
-        km
+        out
     }
 
     /// Get a dot-path config value as a string (e.g. "keymap.preset").
@@ -126,6 +160,35 @@ impl Config {
 mod tests {
     use super::*;
     use crate::keymap::KeyBinding;
+
+    #[test]
+    fn reading_options_default_when_absent() {
+        let cfg: Config = toml::from_str("[display]\nmax_width = 100\n").unwrap();
+        assert_eq!(cfg.display.scrolloff(), 5);
+        assert!(cfg.display.smooth_scroll());
+        assert!(cfg.display.restore_position());
+        assert_eq!(cfg.preset(), KeymapPreset::Vim);
+    }
+
+    #[test]
+    fn reading_options_parse() {
+        let cfg: Config = toml::from_str(
+            "[display]\nscrolloff = 2\nsmooth_scroll = false\nrestore_position = false\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.display.scrolloff(), 2);
+        assert!(!cfg.display.smooth_scroll());
+        assert!(!cfg.display.restore_position());
+    }
+
+    #[test]
+    fn custom_bindings_are_only_the_overrides() {
+        let cfg: Config =
+            toml::from_str("[keymap]\npreset = \"vim\"\n[keymap.custom]\nx = \"quit\"\n").unwrap();
+        let custom = cfg.custom_bindings();
+        assert_eq!(custom.len(), 1);
+        assert_eq!(custom.get(&KeyBinding::char('x')), Some(&Action::Quit));
+    }
 
     // Reproduces github.com/bgreenwell/doxx/issues/78: a vim-preset user remapped
     // scroll to Colemak-DH-friendly keys via [keymap.custom] and reported the

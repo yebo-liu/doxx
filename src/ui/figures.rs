@@ -1,0 +1,175 @@
+//! Figures: decoded images, their size in rows, and protocols scaled to the
+//! text column so a figure can be cropped at the window edge instead of being
+//! squashed to fit.
+
+use std::collections::HashMap;
+
+use image::{imageops::FilterType, DynamicImage};
+use ratatui::Frame;
+use ratatui_image::{
+    picker::Picker, protocol::StatefulProtocol, CropOptions, Resize, StatefulImage,
+};
+
+use crate::document::{Document, DocumentElement};
+use crate::layout::DocLayout;
+use crate::widgets::FigureSlot;
+
+/// Wider images are scaled down on load; a terminal column is never sharper.
+const MAX_PIXELS_WIDE: u32 = 1600;
+
+struct Figure {
+    image: DynamicImage,
+    /// Terminal rows per column of width (keeps the picture's aspect ratio).
+    aspect: f32,
+    protocol: Option<StatefulProtocol>,
+}
+
+#[derive(Default)]
+pub struct Figures {
+    picker: Option<Picker>,
+    /// By element index.
+    figures: HashMap<usize, Figure>,
+    /// Text width the protocols were scaled for.
+    scaled_for: (u16, u16),
+}
+
+impl Figures {
+    /// Query the terminal for its graphics protocol and decode every extracted figure.
+    pub fn load(document: &Document) -> Self {
+        #[cfg(unix)]
+        let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
+        #[cfg(not(unix))]
+        let picker = Picker::halfblocks();
+
+        let (cell_w, cell_h) = picker.font_size();
+        let cell_ratio = if cell_w > 0 && cell_h > 0 {
+            cell_w as f32 / cell_h as f32
+        } else {
+            0.5
+        };
+
+        let mut figures = HashMap::new();
+        for (index, element) in document.elements.iter().enumerate() {
+            let DocumentElement::Image {
+                image_path: Some(path),
+                ..
+            } = element
+            else {
+                continue;
+            };
+            let Ok(image) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format())
+            else {
+                continue;
+            };
+            let Ok(mut image) = image.decode() else {
+                continue;
+            };
+            if image.width() > MAX_PIXELS_WIDE {
+                image = image.resize(MAX_PIXELS_WIDE, u32::MAX, FilterType::Triangle);
+            }
+            if image.color().has_alpha() {
+                image = on_white(&image);
+            }
+            let (w, h) = (image.width().max(1), image.height().max(1));
+            figures.insert(
+                index,
+                Figure {
+                    aspect: h as f32 / w as f32 * cell_ratio,
+                    image,
+                    protocol: None,
+                },
+            );
+        }
+        Self {
+            picker: Some(picker),
+            figures,
+            scaled_for: (0, 0),
+        }
+    }
+
+    /// Rows for each figure drawn `cols` wide: its true aspect, but at least 3
+    /// and no taller than the window minus room for its caption.
+    pub fn rows(&self, cols: u16, window_rows: u16) -> HashMap<usize, u16> {
+        let max_rows = window_rows.saturating_sub(3).max(3);
+        self.figures
+            .iter()
+            .map(|(&index, f)| {
+                let rows = (cols as f32 * f.aspect).round() as u16;
+                (index, rows.clamp(3, max_rows))
+            })
+            .collect()
+    }
+
+    /// Scale each figure to exactly the cells it occupies in `layout`.
+    pub fn fit(&mut self, layout: &DocLayout, window_rows: u16) {
+        let key = (layout.width, window_rows);
+        if self.scaled_for == key {
+            return;
+        }
+        self.scaled_for = key;
+        let Some(picker) = &self.picker else {
+            return;
+        };
+        let (cell_w, cell_h) = picker.font_size();
+        let (cell_w, cell_h) = (u32::from(cell_w.max(1)), u32::from(cell_h.max(1)));
+        for f in &layout.figures {
+            if let Some(fig) = self.figures.get_mut(&f.element) {
+                let w = u32::from(layout.width) * cell_w;
+                let h = u32::from(f.rows) * cell_h;
+                let scaled = fig.image.resize(w, h, FilterType::Triangle);
+                fig.protocol = Some(picker.new_resize_protocol(scaled));
+            }
+        }
+    }
+
+    /// Draw the figures in their slots, cut at the window edge.
+    pub fn draw(&mut self, frame: &mut Frame, layout: &DocLayout, slots: &[FigureSlot]) {
+        for slot in slots {
+            let Some(f) = layout.figures.get(slot.figure) else {
+                continue;
+            };
+            let Some(protocol) = self
+                .figures
+                .get_mut(&f.element)
+                .and_then(|fig| fig.protocol.as_mut())
+            else {
+                continue;
+            };
+            let widget = StatefulImage::new().resize(Resize::Crop(Some(CropOptions {
+                clip_top: slot.clip_top,
+                clip_left: false,
+            })));
+            frame.render_stateful_widget(widget, slot.area, protocol);
+        }
+    }
+}
+
+/// Word shows figures on a white page: flatten transparency onto white so
+/// black line art stays visible in a dark terminal.
+fn on_white(image: &DynamicImage) -> DynamicImage {
+    let mut rgba = image.to_rgba8();
+    for p in rgba.pixels_mut() {
+        let a = u16::from(p[3]);
+        for c in 0..3 {
+            p[c] = ((u16::from(p[c]) * a + 255 * (255 - a)) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+    DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(rgba).to_rgb8())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn transparency_becomes_white() {
+        let mut img = RgbaImage::new(2, 1);
+        img.put_pixel(0, 0, Rgba([0, 0, 0, 0]));
+        img.put_pixel(1, 0, Rgba([0, 0, 0, 255]));
+        let out = on_white(&DynamicImage::ImageRgba8(img)).to_rgb8();
+        assert_eq!(out.get_pixel(0, 0).0, [255, 255, 255]);
+        assert_eq!(out.get_pixel(1, 0).0, [0, 0, 0]);
+    }
+}

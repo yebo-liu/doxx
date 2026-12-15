@@ -1,0 +1,348 @@
+//! Drawing the screen: the text column, status row, message row, outline
+//! and help.
+
+use ratatui::{
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{
+        Block, Borders, Clear, List, ListItem, Paragraph, Scrollbar, ScrollbarOrientation,
+        ScrollbarState, Wrap,
+    },
+    Frame,
+};
+use unicode_width::UnicodeWidthStr;
+
+use super::{App, View};
+use crate::keymap::{Action, Keymap};
+use crate::reader::Mode;
+use crate::vim::VisualKind;
+use crate::widgets::ReaderView;
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(f.area());
+
+    match app.view {
+        View::Document => draw_document(f, rows[0], app),
+        View::Outline => draw_outline(f, rows[0], app),
+    }
+    draw_status(f, rows[1], app);
+    draw_message(f, rows[2], app);
+
+    if app.show_help {
+        draw_help(f, app);
+    }
+}
+
+fn draw_document(f: &mut Frame, area: Rect, app: &mut App) {
+    // Rightmost column for the scrollbar, then centre the text column.
+    let mut text = Rect {
+        width: area.width.saturating_sub(1),
+        ..area
+    };
+    if let Some(max) = app.max_width {
+        if text.width > max {
+            text.x += (text.width - max) / 2;
+            text.width = max;
+        }
+    }
+    app.text_area = text;
+    app.ensure_layout(text);
+
+    let top = app.display_top();
+    let l = &app.layout;
+    let r = &app.reader;
+    let view = ReaderView {
+        layout: l,
+        top,
+        matches: if r.highlight { &r.search.matches } else { &[] },
+        current: if r.highlight {
+            r.current_match(l)
+        } else {
+            None
+        },
+        selection: r.selection(),
+    };
+    let slots = view.render(text, f.buffer_mut());
+    if app.anim.is_none() {
+        app.figures.draw(f, &app.layout, &slots);
+    }
+
+    let mut bar = ScrollbarState::default()
+        .content_length(app.layout.lines.len().saturating_sub(text.height as usize))
+        .position(top);
+    f.render_stateful_widget(
+        Scrollbar::default()
+            .orientation(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None),
+        area,
+        &mut bar,
+    );
+
+    let c = app.reader.cursor;
+    if app.anim.is_none() && !app.show_help && app.reader.mode != Mode::Prompt && c.line >= top {
+        let row = c.line - top;
+        if row < text.height as usize && c.col < text.width {
+            f.set_cursor_position((text.x + c.col, text.y + row as u16));
+        }
+    }
+}
+
+fn draw_outline(f: &mut Frame, area: Rect, app: &mut App) {
+    let items: Vec<ListItem> = app
+        .outline
+        .iter()
+        .map(|item| {
+            let indent = "  ".repeat(item.level.saturating_sub(1) as usize);
+            ListItem::new(format!("{indent}{}", item.title))
+        })
+        .collect();
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .title(" Outline ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Green)),
+        )
+        .highlight_style(Style::default().bg(Color::Blue).fg(Color::White))
+        .highlight_symbol("➤ ");
+    f.render_stateful_widget(list, area, &mut app.outline_state);
+}
+
+fn draw_status(f: &mut Frame, area: Rect, app: &App) {
+    let (badge, badge_bg) = match (app.view, app.reader.mode) {
+        (View::Outline, _) => (" OUTLINE ", Color::Green),
+        (
+            _,
+            Mode::Visual {
+                kind: VisualKind::Char,
+                ..
+            },
+        ) => (" VISUAL ", Color::Magenta),
+        (
+            _,
+            Mode::Visual {
+                kind: VisualKind::Line,
+                ..
+            },
+        ) => (" V-LINE ", Color::Magenta),
+        (_, Mode::Prompt) => (" SEARCH ", Color::Yellow),
+        _ => (" NORMAL ", Color::Blue),
+    };
+    let base = Style::default().fg(Color::White).bg(Color::DarkGray);
+
+    let file = app
+        .document
+        .metadata
+        .file_path
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    let l = &app.layout;
+    let cursor = app.reader.cursor;
+    let section = l
+        .heading_at(cursor.line)
+        .map(|h| format!("  §{}", h.title))
+        .unwrap_or_default();
+    let total = l.lines.len().max(1);
+    let right = format!(
+        "{}  {}/{}  {}% ",
+        app.pending,
+        cursor.line + 1,
+        total,
+        (cursor.line + 1) * 100 / total
+    );
+    let left = format!(" {file}{section}");
+
+    let room = (area.width as usize)
+        .saturating_sub(badge.width() + right.width())
+        .saturating_sub(1);
+    let left = truncate(&left, room);
+    let pad = room.saturating_sub(left.width()) + 1;
+    let line = Line::from(vec![
+        Span::styled(
+            badge,
+            Style::default()
+                .fg(Color::Black)
+                .bg(badge_bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(left, base),
+        Span::styled(" ".repeat(pad), base),
+        Span::styled(right, base),
+    ]);
+    f.render_widget(Paragraph::new(line).style(base), area);
+}
+
+fn draw_message(f: &mut Frame, area: Rect, app: &mut App) {
+    if let Some(p) = &app.reader.search.prompt {
+        let text = format!("{}{}", if p.forward { '/' } else { '?' }, p.text);
+        let width = text.width() as u16;
+        f.render_widget(Paragraph::new(text), area);
+        f.set_cursor_position((area.x + width.min(area.width.saturating_sub(1)), area.y));
+        return;
+    }
+    if let Some(m) = &app.message {
+        f.render_widget(
+            Paragraph::new(m.as_str()).style(Style::default().fg(Color::Green)),
+            area,
+        );
+    }
+}
+
+const VIM_HELP: &[(&str, &str)] = &[
+    (
+        "Move",
+        "h j k l   w b e ge   W B E gE   0 ^ $   f F t T ; ,",
+    ),
+    ("", "( ) sentence   { } paragraph   [[ ]] heading"),
+    ("", "gg G   42G   50%   H M L"),
+    ("Scroll", "Ctrl-e Ctrl-y line   d u Ctrl-d Ctrl-u half page"),
+    ("", "Space Ctrl-f Ctrl-b PgDn PgUp page   zz zt zb"),
+    (
+        "Search",
+        "/ forward   ? backward   n N   * # word   Esc clears",
+    ),
+    (
+        "Marks",
+        "ma set   'a line   `a exact   '' back   Ctrl-o Ctrl-i",
+    ),
+    (
+        "Select",
+        "v V   o other end   y yank   yy   yiw yap yis   y{motion}",
+    ),
+    (
+        "Other",
+        "o outline   F1 help   q quit   mouse: click, drag, wheel",
+    ),
+    ("", "Counts work before most keys: 5j  3}  2n"),
+];
+
+fn draw_help(f: &mut Frame, app: &App) {
+    let lines: Vec<Line> = if app.vim {
+        VIM_HELP
+            .iter()
+            .map(|(group, keys)| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("{group:<8}"),
+                        Style::default().add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(*keys),
+                ])
+            })
+            .collect()
+    } else {
+        preset_help(&app.keymap)
+            .into_iter()
+            .map(Line::from)
+            .collect()
+    };
+    let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 4;
+    let height = lines.len() as u16 + 2;
+    let screen = f.area();
+    let area = Rect {
+        x: screen.x + screen.width.saturating_sub(width) / 2,
+        y: screen.y + screen.height.saturating_sub(height) / 2,
+        width: width.min(screen.width),
+        height: height.min(screen.height),
+    };
+    clear(f, area);
+    let help = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .title(" Keys (any key closes) ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Yellow)),
+        )
+        .wrap(Wrap { trim: false });
+    f.render_widget(help, area);
+}
+
+/// Help for the single-key presets, from the active keymap.
+fn preset_help(keymap: &Keymap) -> Vec<String> {
+    let groups: &[(&str, &[(Action, &str)])] = &[
+        (
+            "Navigation",
+            &[
+                (Action::ScrollUp, "Scroll up"),
+                (Action::ScrollDown, "Scroll down"),
+                (Action::PageUp, "Page up"),
+                (Action::PageDown, "Page down"),
+                (Action::HalfPageUp, "Half page up"),
+                (Action::HalfPageDown, "Half page down"),
+                (Action::GotoStart, "Go to start"),
+                (Action::GotoEnd, "Go to end"),
+            ],
+        ),
+        (
+            "Search",
+            &[
+                (Action::EnterSearch, "Search"),
+                (Action::SearchNext, "Next match"),
+                (Action::SearchPrevious, "Previous match"),
+                (Action::ToggleSearchState, "Hide or show highlights"),
+            ],
+        ),
+        (
+            "Other",
+            &[
+                (Action::ToggleOutline, "Outline"),
+                (Action::Copy, "Copy the document"),
+                (Action::ToggleHelp, "Help"),
+                (Action::Quit, "Quit"),
+            ],
+        ),
+    ];
+    let mut out = Vec::new();
+    for (title, actions) in groups {
+        out.push(format!("{title}:"));
+        for (action, desc) in *actions {
+            let keys = keymap.keys_for_action(*action);
+            if !keys.is_empty() {
+                out.push(format!("  {:<16} {desc}", keys.join(", ")));
+            }
+        }
+        out.push(String::new());
+    }
+    out
+}
+
+/// The longest prefix of `s` at most `width` columns wide.
+fn truncate(s: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + w > width {
+            break;
+        }
+        used += w;
+        out.push(c);
+    }
+    out
+}
+
+/// Clear `area`, including wide characters that start just left of it and
+/// would otherwise spill over its left border.
+fn clear(f: &mut Frame, area: Rect) {
+    let buf = f.buffer_mut();
+    if area.x > buf.area.x {
+        for y in area.y..area.bottom() {
+            if let Some(cell) = buf.cell_mut((area.x - 1, y)) {
+                if cell.symbol().width() > 1 {
+                    cell.set_symbol(" ");
+                }
+            }
+        }
+    }
+    f.render_widget(Clear, area);
+}

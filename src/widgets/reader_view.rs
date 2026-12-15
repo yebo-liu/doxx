@@ -1,0 +1,236 @@
+//! Paints the visible window of a [`DocLayout`]: text, search highlights and
+//! the visual selection. Figures are drawn by the caller in the slots it
+//! returns, because image protocols need the frame.
+
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::Line,
+};
+
+use crate::layout::{DocLayout, Match, Pos};
+use crate::vim::VisualKind;
+
+/// Where a figure goes on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FigureSlot {
+    /// Index into `DocLayout::figures`.
+    pub figure: usize,
+    pub area: Rect,
+    /// The figure's top is above the window: draw its lower part.
+    pub clip_top: bool,
+}
+
+pub struct ReaderView<'a> {
+    pub layout: &'a DocLayout,
+    pub top: usize,
+    /// Matches to highlight (empty when highlighting is off).
+    pub matches: &'a [Match],
+    /// The match under the cursor.
+    pub current: Option<usize>,
+    pub selection: Option<(Pos, Pos, VisualKind)>,
+}
+
+const MATCH: Style = Style::new().bg(Color::Indexed(240));
+const CURRENT: Style = Style::new().bg(Color::Yellow).fg(Color::Black);
+const SELECTED: Style = Style::new().add_modifier(Modifier::REVERSED);
+
+impl ReaderView<'_> {
+    /// Paint into `area` and return the figure slots that are visible.
+    pub fn render(&self, area: Rect, buf: &mut Buffer) -> Vec<FigureSlot> {
+        let l = self.layout;
+        let rows = area.height as usize;
+        let end = (self.top + rows).min(l.lines.len());
+        for line in self.top..end {
+            let y = area.y + (line - self.top) as u16;
+            let v = &l.lines[line];
+            buf.set_line(area.x, y, &Line::from(v.spans.clone()), area.width);
+            self.highlight_line(line, area.x, y, buf);
+        }
+        self.figure_slots(area)
+    }
+
+    fn highlight_line(&self, line: usize, x: u16, y: u16, buf: &mut Buffer) {
+        let l = self.layout;
+        let v = &l.lines[line];
+        if let Some(block) = v.block {
+            let lo = self.matches.partition_point(|m| m.block < block);
+            let hi = self.matches.partition_point(|m| m.block <= block);
+            for (i, m) in self.matches[lo..hi].iter().enumerate() {
+                let style = if Some(lo + i) == self.current {
+                    CURRENT
+                } else {
+                    MATCH
+                };
+                for cell in &v.cells {
+                    if cell.ch.is_some_and(|c| m.start <= c && c < m.end) {
+                        paint(buf, x + cell.col, y, cell.width, style);
+                    }
+                }
+            }
+        }
+        if let Some((a, b, kind)) = self.selection {
+            if line < a.line || line > b.line {
+                return;
+            }
+            for cell in &v.cells {
+                let inside = match kind {
+                    VisualKind::Line => true,
+                    VisualKind::Char => {
+                        (line > a.line || cell.col >= a.col) && (line < b.line || cell.col <= b.col)
+                    }
+                };
+                if inside {
+                    paint(buf, x + cell.col, y, cell.width, SELECTED);
+                }
+            }
+        }
+    }
+
+    fn figure_slots(&self, area: Rect) -> Vec<FigureSlot> {
+        let l = self.layout;
+        let rows = area.height as usize;
+        let bottom = self.top + rows; // exclusive
+        l.figures
+            .iter()
+            .enumerate()
+            .filter_map(|(figure, f)| {
+                let first = f.first_line;
+                let end = first + f.rows as usize; // exclusive
+                if end <= self.top || first >= bottom {
+                    return None;
+                }
+                let start = first.max(self.top);
+                let stop = end.min(bottom);
+                Some(FigureSlot {
+                    figure,
+                    area: Rect {
+                        x: area.x,
+                        y: area.y + (start - self.top) as u16,
+                        width: area.width,
+                        height: (stop - start) as u16,
+                    },
+                    clip_top: first < self.top,
+                })
+            })
+            .collect()
+    }
+}
+
+fn paint(buf: &mut Buffer, x: u16, y: u16, width: u8, style: Style) {
+    for dx in 0..u16::from(width.max(1)) {
+        if let Some(cell) = buf.cell_mut((x + dx, y)) {
+            cell.set_style(style);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::test_util::*;
+    use crate::layout::{search, Query};
+
+    fn row(buf: &Buffer, y: u16) -> String {
+        (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol().to_string())
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    #[test]
+    fn paints_lines_from_top() {
+        let d = doc(vec![para("one"), para("two"), para("three")]);
+        let l = DocLayout::build(&d, 20, &opts());
+        let area = Rect::new(0, 0, 20, 3);
+        let mut buf = Buffer::empty(area);
+        let view = ReaderView {
+            layout: &l,
+            top: 2,
+            matches: &[],
+            current: None,
+            selection: None,
+        };
+        view.render(area, &mut buf);
+        assert_eq!(row(&buf, 0), "two");
+        assert_eq!(row(&buf, 1), "");
+        assert_eq!(row(&buf, 2), "three");
+    }
+
+    #[test]
+    fn highlights_matches_and_current() {
+        let d = doc(vec![para("ab cd ab")]);
+        let l = DocLayout::build(&d, 20, &opts());
+        let matches = search(&l, &Query::new("ab"));
+        let area = Rect::new(0, 0, 20, 2);
+        let mut buf = Buffer::empty(area);
+        let view = ReaderView {
+            layout: &l,
+            top: 0,
+            matches: &matches,
+            current: Some(1),
+            selection: None,
+        };
+        view.render(area, &mut buf);
+        assert_eq!(buf[(0, 0)].bg, Color::Indexed(240));
+        assert_eq!(buf[(1, 0)].bg, Color::Indexed(240));
+        assert_eq!(buf[(3, 0)].bg, Color::Reset);
+        assert_eq!(buf[(6, 0)].bg, Color::Yellow);
+    }
+
+    #[test]
+    fn char_selection_is_reversed() {
+        let d = doc(vec![para("alpha beta")]);
+        let l = DocLayout::build(&d, 20, &opts());
+        let area = Rect::new(0, 0, 20, 1);
+        let mut buf = Buffer::empty(area);
+        let view = ReaderView {
+            layout: &l,
+            top: 0,
+            matches: &[],
+            current: None,
+            selection: Some((
+                Pos { line: 0, col: 2 },
+                Pos { line: 0, col: 4 },
+                VisualKind::Char,
+            )),
+        };
+        view.render(area, &mut buf);
+        let reversed: Vec<bool> = (0..6)
+            .map(|x| buf[(x, 0)].modifier.contains(Modifier::REVERSED))
+            .collect();
+        assert_eq!(reversed, vec![false, false, true, true, true, false]);
+    }
+
+    #[test]
+    fn figure_slots_clip_at_edges() {
+        let d = doc(vec![para("a"), figure("Fig"), para("b")]);
+        let mut o = opts();
+        o.figure_rows.insert(1, 6); // figure rows are lines 2..=7
+        let l = DocLayout::build(&d, 20, &o);
+        let area = Rect::new(0, 0, 20, 4);
+        let mut buf = Buffer::empty(area);
+        let mut view = ReaderView {
+            layout: &l,
+            top: 4,
+            matches: &[],
+            current: None,
+            selection: None,
+        };
+        let slots = view.render(area, &mut buf);
+        assert_eq!(
+            slots,
+            vec![FigureSlot {
+                figure: 0,
+                area: Rect::new(0, 0, 20, 4),
+                clip_top: true
+            }]
+        );
+        view.top = 0;
+        let slots = view.render(area, &mut buf);
+        assert_eq!(slots[0].area, Rect::new(0, 2, 20, 2));
+        assert!(!slots[0].clip_top);
+    }
+}

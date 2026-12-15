@@ -172,6 +172,7 @@ pub enum CellDataType {
 
 #[derive(Debug, Clone)]
 pub struct SearchResult {
+    #[allow(dead_code)]
     pub element_index: usize,
     pub text: String,
     #[allow(dead_code)]

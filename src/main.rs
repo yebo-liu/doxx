@@ -11,9 +11,12 @@ mod document;
 mod export;
 pub mod image_extractor;
 mod keymap;
+mod layout;
+mod reader;
 mod state;
 pub mod terminal_image;
 mod ui;
+mod vim;
 mod widgets;
 
 #[derive(Parser)]
