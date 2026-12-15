@@ -211,7 +211,13 @@ impl ReaderState {
     pub fn preview(&mut self, l: &DocLayout, t: TextPos) {
         self.goto_text(l, t, false);
         if !self.refold {
-            self.top = self.cursor.line.saturating_sub(self.so());
+            // From the block's first line: a figure's picture is above the
+            // line the cursor stops on.
+            let first = l
+                .blocks
+                .get(t.block)
+                .map_or(self.cursor.line, |b| b.lines.start.min(self.cursor.line));
+            self.top = first.saturating_sub(self.so());
             self.clamp_view(l);
         }
     }

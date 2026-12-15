@@ -69,9 +69,9 @@ const BRACKET_FWD: &[Hint] = &[
     h("u", "Next link"),
 ];
 
-/// The leader menu, `Space`. Groups start with `+`. `␣` is the space bar.
+/// The leader menu, `Space`. Groups start with `+`. `SPC` is the space bar.
 const LEADER: &[Hint] = &[
-    h("␣", "Find heading"),
+    h("SPC", "Find heading"),
     h("/", "Grep the text"),
     h(":", "Command line"),
     h("?", "All keys"),
@@ -317,9 +317,9 @@ mod tests {
         }
     }
 
-    /// The keys a hint stands for (`␣` is the space bar).
+    /// The keys a hint stands for (`SPC` is the space bar).
     fn typed(hint: &Hint) -> String {
-        hint.keys.replace('␣', " ")
+        hint.keys.replace("SPC", " ")
     }
 
     /// Every feed of `keys` typed into a fresh parser in normal mode.

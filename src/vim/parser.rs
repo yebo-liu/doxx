@@ -143,8 +143,11 @@ impl VimParser {
         if matches!(key, Key::Special(KeyCode::Esc) | Key::Ctrl('c')) {
             return self.finish(Command::Escape);
         }
-        if let Key::Char(c) = key {
-            self.keys.push(if c == ' ' { '␣' } else { c });
+        match key {
+            // As Spacemacs and Doom show the leader: `SPC s`.
+            Key::Char(' ') => self.keys.push_str("SPC "),
+            Key::Char(c) => self.keys.push(c),
+            _ => {}
         }
         let action = match self.prefix.take() {
             Some(prefix) => complete(prefix, key),
@@ -994,12 +997,12 @@ mod tests {
     #[test]
     fn space_is_the_leader() {
         use crate::vim::{LeaderCmd, PickKind};
-        assert_eq!(last(" "), Feed::Pending("␣".into()));
+        assert_eq!(last(" "), Feed::Pending("SPC ".into()));
         assert_eq!(
             last("  "),
             cmd(Command::Leader(LeaderCmd::Pick(PickKind::Headings)))
         );
-        assert_eq!(last(" s"), Feed::Pending("␣s".into()));
+        assert_eq!(last(" s"), Feed::Pending("SPC s".into()));
         assert_eq!(
             last(" sf"),
             cmd(Command::Leader(LeaderCmd::Pick(PickKind::Figures)))
