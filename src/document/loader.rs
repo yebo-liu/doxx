@@ -5,7 +5,7 @@
 //! modules to transform a DOCX file into our internal Document representation.
 
 use anyhow::Result;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 // Import types from the models module
@@ -20,12 +20,15 @@ use super::parsing::numbering::{
 };
 // Import list processing
 use super::parsing::list::group_list_items;
-// Import formatting and text extraction
-use super::parsing::formatting::{extract_paragraph_text, extract_run_formatting};
+// Import text extraction
+use super::parsing::formatting::extract_paragraph_text;
 // Import heading detection
 use super::parsing::heading::{detect_heading_from_text, detect_heading_with_numbering};
 // Import table extraction
 use super::parsing::table::extract_table_data;
+// Import the preparation pass and the run walker
+use super::parsing::prep;
+use super::parsing::runs::{comment_end_id, RunWalker, WalkedParagraph};
 // Import equation processing
 use super::parsing::equation::{
     extract_equations_from_docx, extract_inline_equation_positions, ParagraphContent,
@@ -33,12 +36,15 @@ use super::parsing::equation::{
 use crate::image_extractor::ImageExtractor;
 
 /// Mutable state threaded through the document-tree walk in `load_document`.
-struct ParsingState {
+struct ParsingState<'a> {
     elements: Vec<DocumentElement>,
     word_count: usize,
     numbering_resolver: NumberingResolver,
     heading_tracker: HeadingNumberTracker,
     image_extractor: Option<ImageExtractor>,
+    /// Reads every paragraph's runs, following fields, comment ranges and
+    /// notes across paragraphs.
+    walker: RunWalker<'a>,
 }
 
 /// Main document loading function that orchestrates the entire parsing process
@@ -57,12 +63,20 @@ pub fn load_document(file_path: &Path, image_options: ImageOptions) -> Result<Do
 
     let file_size = std::fs::metadata(file_path)?.len();
 
-    // For now, create a simple implementation that reads the docx file
-    // This is a simplified version to get the project compiling
     let file_data = std::fs::read(file_path)?;
-    let docx = docx_rs::read_docx(&file_data)?;
+    // Rewrite what docx-rs would drop (field payloads, note references,
+    // moves) into text it keeps, and read the note bodies. A package the
+    // pass cannot read is handed to docx-rs as it is.
+    let prepared = prep::prepare(&file_data).unwrap_or_default();
+    let docx = docx_rs::read_docx(prepared.package.as_deref().unwrap_or(&file_data))?;
 
     let title = extract_title(file_path);
+
+    let comments = build_comments(docx.comments.inner(), &docx.comments_extended);
+    let mut comment_index = HashMap::new();
+    for (index, comment) in comments.iter().enumerate() {
+        comment_index.entry(comment.id).or_insert(index);
+    }
 
     let mut state = ParsingState {
         elements: Vec::new(),
@@ -70,6 +84,7 @@ pub fn load_document(file_path: &Path, image_options: ImageOptions) -> Result<Do
         numbering_resolver: NumberingResolver::build_from_docx(&docx.numberings),
         heading_tracker: build_heading_tracker(&docx.document),
         image_extractor: build_image_extractor(&image_options, file_path)?,
+        walker: RunWalker::new(&prepared, &docx.hyperlinks, comment_index),
     };
 
     // Enhanced content extraction with style information
@@ -78,8 +93,14 @@ pub fn load_document(file_path: &Path, image_options: ImageOptions) -> Result<Do
             docx_rs::DocumentChild::Paragraph(para) => process_paragraph(para, &mut state),
             docx_rs::DocumentChild::Table(table) => {
                 // Extract table data
-                if let Some(table_element) = extract_table_data(table) {
+                if let Some(table_element) = extract_table_data(table, &mut state.walker) {
                     state.elements.push(table_element);
+                }
+            }
+            docx_rs::DocumentChild::CommentStart(start) => state.walker.comment_start(start.id),
+            docx_rs::DocumentChild::CommentEnd(end) => {
+                if let Some(id) = comment_end_id(end) {
+                    state.walker.comment_end(id);
                 }
             }
             _ => {
@@ -87,6 +108,8 @@ pub fn load_document(file_path: &Path, image_options: ImageOptions) -> Result<Do
             }
         }
     }
+
+    let (notes, citations) = state.walker.finish();
 
     let (elements, display_equations_by_para) = integrate_equations(state.elements, file_path);
 
@@ -107,10 +130,54 @@ pub fn load_document(file_path: &Path, image_options: ImageOptions) -> Result<Do
         metadata,
         elements,
         image_options,
-        comments: Vec::new(),
-        notes: Vec::new(),
-        citations: Vec::new(),
+        comments,
+        notes,
+        citations,
     })
+}
+
+/// `Document::comments` from docx-rs's comments, in Word's order. A reply's
+/// parent comes from `parent_comment_id` (which docx-rs derives from
+/// commentsExtended); a comment is done when commentsExtended marks one of
+/// its paragraphs (by `w14:paraId`) done.
+fn build_comments(
+    comments: &[docx_rs::Comment],
+    extended: &docx_rs::CommentsExtended,
+) -> Vec<Comment> {
+    let done_paragraphs: HashSet<&str> = extended
+        .children
+        .iter()
+        .filter(|ex| ex.done)
+        .map(|ex| ex.paragraph_id.as_str())
+        .collect();
+    let mut index_by_id = HashMap::new();
+    for (index, comment) in comments.iter().enumerate() {
+        index_by_id.entry(comment.id).or_insert(index);
+    }
+
+    comments
+        .iter()
+        .map(|comment| {
+            let mut paragraphs = Vec::new();
+            let mut done = false;
+            for child in &comment.children {
+                if let docx_rs::CommentChild::Paragraph(para) = child {
+                    paragraphs.push(extract_paragraph_text(para));
+                    done |= done_paragraphs.contains(para.id.as_str());
+                }
+            }
+            Comment {
+                id: comment.id,
+                author: comment.author.clone(),
+                date: comment.date.clone(),
+                text: paragraphs.join("\n").trim().to_string(),
+                parent: comment
+                    .parent_comment_id
+                    .and_then(|id| index_by_id.get(&id).copied()),
+                done,
+            }
+        })
+        .collect()
 }
 
 /// Derive the document title from the file's stem (filename without extension).
@@ -162,9 +229,6 @@ fn build_metadata(file_path: &Path, file_size: u64, word_count: usize) -> Docume
 /// (paragraph/heading/list-item/code-block, any inline images encountered,
 /// and any text-box shapes) onto `state.elements`.
 fn process_paragraph(para: &docx_rs::Paragraph, state: &mut ParsingState) {
-    // Check for heading with potential numbering first
-    let heading_info = detect_heading_with_numbering(para);
-
     // Check for list numbering properties (Word's automatic lists)
     let list_info = detect_list_from_paragraph_numbering(para);
 
@@ -183,13 +247,20 @@ fn process_paragraph(para: &docx_rs::Paragraph, state: &mut ParsingState) {
     // Extract runs with individual formatting, preserving line breaks.
     // Text box shapes (DrawingData::TextBox) are collected separately so they
     // are always emitted as plain paragraphs regardless of the parent style.
-    let (formatted_runs, textbox_groups) = extract_formatted_runs(para);
+    let WalkedParagraph {
+        runs: formatted_runs,
+        text_boxes: textbox_groups,
+    } = state.walker.paragraph(para);
 
-    // Calculate total text for word count and processing
-    let total_text: String = formatted_runs.iter().map(|run| run.text.as_str()).collect();
+    // The final text (tracked deletions left out) drives word count, heading
+    // detection and the element's kind
+    let total_text = FormattedRun::final_text(&formatted_runs);
 
     if !total_text.trim().is_empty() {
         state.word_count += total_text.split_whitespace().count();
+
+        // Check for heading with potential numbering
+        let heading_info = detect_heading_with_numbering(para, &total_text);
 
         // Priority: code block > list numbering > heading style > text heuristics
         push_paragraph_element(
@@ -202,6 +273,12 @@ fn process_paragraph(para: &docx_rs::Paragraph, state: &mut ParsingState) {
             &mut state.heading_tracker,
             &mut state.elements,
         );
+    } else if formatted_runs.iter().any(|run| !run.text.trim().is_empty()) {
+        // Only deleted text: a plain paragraph, which the final view drops
+        // and the views showing deletions keep
+        state.elements.push(DocumentElement::Paragraph {
+            runs: FormattedRun::consolidate_runs(formatted_runs),
+        });
     }
 
     // Emit each text box as a distinct TextBox element (one per shape)
@@ -223,87 +300,69 @@ fn extract_inline_images(
     image_extractor: &Option<ImageExtractor>,
     elements: &mut Vec<DocumentElement>,
 ) {
-    for child in &para.children {
-        if let docx_rs::ParagraphChild::Run(run) = child {
-            for run_child in &run.children {
-                let docx_rs::RunChild::Drawing(drawing) = run_child else {
-                    continue;
-                };
-                let Some(docx_rs::DrawingData::Pic(pic)) = &drawing.data else {
-                    continue;
-                };
-                let Some(extractor) = image_extractor else {
-                    continue;
-                };
-                // Match the drawing to its own figure through its relationship id
-                // (r:embed); figures we could not extract show a text placeholder.
-                let number = elements
-                    .iter()
-                    .filter(|e| matches!(e, DocumentElement::Image { .. }))
-                    .count()
-                    + 1;
-                elements.push(DocumentElement::Image {
-                    description: format!("Image {number}"),
-                    width: None,
-                    height: None,
-                    relationship_id: Some(pic.id.clone()),
-                    image_path: extractor.get_image_path(&pic.id).cloned(),
-                });
-            }
+    let Some(extractor) = image_extractor else {
+        return;
+    };
+    let mut runs = Vec::new();
+    collect_shown_runs(&para.children, &mut runs);
+    for run in runs {
+        for run_child in &run.children {
+            let docx_rs::RunChild::Drawing(drawing) = run_child else {
+                continue;
+            };
+            let Some(docx_rs::DrawingData::Pic(pic)) = &drawing.data else {
+                continue;
+            };
+            // Match the drawing to its own figure through its relationship id
+            // (r:embed); figures we could not extract show a text placeholder.
+            let number = elements
+                .iter()
+                .filter(|e| matches!(e, DocumentElement::Image { .. }))
+                .count()
+                + 1;
+            elements.push(DocumentElement::Image {
+                description: format!("Image {number}"),
+                width: None,
+                height: None,
+                relationship_id: Some(pic.id.clone()),
+                image_path: extractor.get_image_path(&pic.id).cloned(),
+            });
         }
     }
 }
 
-/// Walk a paragraph's runs, extracting formatted text runs and any text-box
-/// shape content (which is collected separately from the run stream).
-fn extract_formatted_runs(para: &docx_rs::Paragraph) -> (Vec<FormattedRun>, Vec<Vec<String>>) {
-    let mut formatted_runs = Vec::new();
-    let mut textbox_groups: Vec<Vec<String>> = Vec::new();
-
-    for child in &para.children {
-        if let docx_rs::ParagraphChild::Run(run) = child {
-            let run_formatting = extract_run_formatting(run);
-            let mut run_text = String::new();
-
-            for child in &run.children {
-                match child {
-                    docx_rs::RunChild::Text(text_elem) => {
-                        run_text.push_str(&text_elem.text);
+/// The runs of a paragraph that are part of its final text: top-level runs
+/// and those inside insertions, hyperlinks and content controls (deletions
+/// are left out).
+fn collect_shown_runs<'p>(
+    children: &'p [docx_rs::ParagraphChild],
+    runs: &mut Vec<&'p docx_rs::Run>,
+) {
+    for child in children {
+        match child {
+            docx_rs::ParagraphChild::Run(run) => runs.push(run),
+            docx_rs::ParagraphChild::Insert(insert) => {
+                for child in &insert.children {
+                    if let docx_rs::InsertChild::Run(run) = child {
+                        runs.push(run);
                     }
-                    docx_rs::RunChild::Break(_) => {
-                        run_text.push('\n');
-                    }
-                    docx_rs::RunChild::Drawing(drawing) => {
-                        if let Some(docx_rs::DrawingData::TextBox(text_box)) = &drawing.data {
-                            let mut group = Vec::new();
-                            for tb_child in &text_box.children {
-                                if let docx_rs::TextBoxContentChild::Paragraph(para) = tb_child {
-                                    let text = extract_paragraph_text(para);
-                                    if !text.is_empty() {
-                                        group.push(text);
-                                    }
-                                }
-                            }
-                            if !group.is_empty() {
-                                textbox_groups.push(group);
-                            }
-                        }
-                    }
-                    _ => {}
                 }
             }
-
-            if !run_text.is_empty() {
-                formatted_runs.push(FormattedRun {
-                    text: run_text,
-                    formatting: run_formatting,
-                    ..Default::default()
-                });
+            docx_rs::ParagraphChild::Hyperlink(link) => collect_shown_runs(&link.children, runs),
+            docx_rs::ParagraphChild::StructuredDataTag(sdt) => {
+                for child in &sdt.children {
+                    match child {
+                        docx_rs::StructuredDataTagChild::Run(run) => runs.push(run),
+                        docx_rs::StructuredDataTagChild::Paragraph(para) => {
+                            collect_shown_runs(&para.children, runs)
+                        }
+                        _ => {}
+                    }
+                }
             }
+            _ => {}
         }
     }
-
-    (formatted_runs, textbox_groups)
 }
 
 /// Decide what kind of element this paragraph becomes, in priority order:
@@ -321,8 +380,9 @@ fn push_paragraph_element(
     elements: &mut Vec<DocumentElement>,
 ) {
     if is_code_block {
-        let code_text: String = formatted_runs.iter().map(|r| r.text.as_str()).collect();
-        elements.push(DocumentElement::CodeBlock { text: code_text });
+        elements.push(DocumentElement::CodeBlock {
+            text: total_text.to_string(),
+        });
     } else if let Some(list_info) = list_info {
         push_word_list_item(formatted_runs, list_info, numbering_resolver, elements);
     } else if let Some(heading_info) = heading_info {
@@ -392,7 +452,7 @@ fn push_numbered_heading(
 ) {
     let heading_text = heading_info
         .clean_text
-        .unwrap_or_else(|| total_text.to_string());
+        .unwrap_or_else(|| total_text.trim().to_string());
 
     let number = if heading_info.number.is_some() {
         heading_info.number
@@ -421,17 +481,31 @@ fn push_heading_or_paragraph(
     formatted_runs: Vec<FormattedRun>,
     elements: &mut Vec<DocumentElement>,
 ) {
-    let default_formatting = TextFormatting::default();
-    let first_formatting = formatted_runs
+    // The heuristics read the first shown run's formatting, bold when most
+    // of the shown text is bold (a bold label followed by a longer plain
+    // link is not a heading)
+    let shown: Vec<&FormattedRun> = formatted_runs
+        .iter()
+        .filter(|r| !r.is_deleted() && !r.text.trim().is_empty())
+        .collect();
+    let mut formatting = shown
         .first()
-        .map(|r| &r.formatting)
-        .unwrap_or(&default_formatting);
+        .map(|r| r.formatting.clone())
+        .unwrap_or_default();
+    let visible_chars = |r: &&FormattedRun| r.text.chars().filter(|c| !c.is_whitespace()).count();
+    let bold_chars: usize = shown
+        .iter()
+        .filter(|r| r.formatting.bold)
+        .map(visible_chars)
+        .sum();
+    let all_chars: usize = shown.iter().map(visible_chars).sum();
+    formatting.bold = bold_chars * 2 > all_chars;
 
-    let level = detect_heading_from_text(total_text, first_formatting);
+    let level = detect_heading_from_text(total_text, &formatting);
     if let Some(level) = level {
         elements.push(DocumentElement::Heading {
             level,
-            text: total_text.to_string(),
+            text: total_text.trim().to_string(),
             number: None,
         });
     } else {
@@ -579,4 +653,55 @@ fn detect_list_from_paragraph_numbering(para: &docx_rs::Paragraph) -> Option<Lis
         return Some(ListInfo { level, num_id });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use docx_rs::{CommentExtended, CommentsExtended, Paragraph, Run};
+
+    fn comment(id: usize, para_id: &str, text: &str) -> docx_rs::Comment {
+        docx_rs::Comment::new(id)
+            .author("Ann")
+            .date("2024-01-01T00:00:00Z")
+            .add_paragraph(
+                Paragraph::new()
+                    .id(para_id)
+                    .add_run(Run::new().add_text(text)),
+            )
+    }
+
+    #[test]
+    fn build_comments_reads_parents_and_done_marks() {
+        let comments = vec![
+            comment(10, "AAAA0001", "Question"),
+            comment(11, "AAAA0002", "Answer").parent_comment_id(10),
+            comment(12, "AAAA0003", "Other"),
+        ];
+        let mut extended = CommentsExtended::new();
+        extended.add_comments_extended(vec![
+            CommentExtended::new("AAAA0001").done(),
+            CommentExtended::new("AAAA0002").parent_paragraph_id("AAAA0001"),
+            CommentExtended::new("AAAA0003"),
+        ]);
+        let built = build_comments(&comments, &extended);
+        assert_eq!(built.len(), 3);
+        assert_eq!(built[0].id, 10);
+        assert_eq!(built[0].text, "Question");
+        assert!(built[0].done);
+        assert_eq!(built[0].parent, None);
+        assert_eq!(built[1].parent, Some(0));
+        assert!(!built[1].done);
+        assert!(!built[2].done);
+    }
+
+    #[test]
+    fn build_comments_joins_paragraphs_with_newlines() {
+        let multi = docx_rs::Comment::new(1)
+            .add_paragraph(Paragraph::new().add_run(Run::new().add_text("First")))
+            .add_paragraph(Paragraph::new().add_run(Run::new().add_text("Second")));
+        let built = build_comments(&[multi], &CommentsExtended::new());
+        assert_eq!(built[0].text, "First\nSecond");
+        assert_eq!(built[0].parent, None);
+    }
 }

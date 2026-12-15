@@ -6,9 +6,7 @@
 
 use super::super::cleanup::is_likely_sentence;
 use super::super::models::*;
-use super::formatting::{
-    extract_numbering_info, extract_paragraph_text, reconstruct_heading_number,
-};
+use super::formatting::{extract_numbering_info, reconstruct_heading_number};
 use super::list::is_likely_list_item;
 use super::numbering::{extract_heading_number_from_text, HeadingInfo};
 
@@ -31,13 +29,17 @@ pub(crate) fn detect_heading_from_paragraph_style(para: &docx_rs::Paragraph) -> 
     None
 }
 
-/// Detect heading with automatic or manual numbering
-pub(crate) fn detect_heading_with_numbering(para: &docx_rs::Paragraph) -> Option<HeadingInfo> {
+/// Detect heading with automatic or manual numbering. `text` is the
+/// paragraph's final text (insertions, links and content controls included,
+/// deletions left out), as the run walker reads it.
+pub(crate) fn detect_heading_with_numbering(
+    para: &docx_rs::Paragraph,
+    text: &str,
+) -> Option<HeadingInfo> {
     // First check if this is a heading style
     let heading_level = detect_heading_from_paragraph_style(para)?;
 
-    // Extract text using docx-rs proper text extraction
-    let text = extract_paragraph_text(para);
+    let text = text.trim().to_string();
 
     // Priority order for numbering detection:
     // 1. Manual numbering in text content (highest priority - user explicitly typed)

@@ -4,46 +4,69 @@
 //! from docx-rs paragraph and run elements.
 
 use super::super::models::*;
+use super::prep::{split_markers, Segment};
 
-/// Extract plain text from a paragraph, handling various child elements
+/// Extract a paragraph's final plain text, trimmed: insertions, hyperlinks
+/// and content controls included, deletions left out. This does not follow
+/// fields or notes (the run walker in `runs` does); it serves text boxes,
+/// comments and the heading-structure scan.
 pub(crate) fn extract_paragraph_text(para: &docx_rs::Paragraph) -> String {
     let mut text = String::new();
+    push_children_text(&para.children, &mut text);
+    text.trim().to_string()
+}
 
-    for child in &para.children {
+fn push_children_text(children: &[docx_rs::ParagraphChild], text: &mut String) {
+    for child in children {
         match child {
             docx_rs::ParagraphChild::Run(run) => {
                 text.push_str(&extract_run_text(run));
             }
             docx_rs::ParagraphChild::Insert(insert) => {
-                // Handle insertions (track changes) - simplified approach
-                // Since InsertChild might be different from Run, we'll extract text differently
-                // This is a placeholder - in practice we'd need to handle the specific types
+                // Runs inserted with tracked changes; a deletion nested in
+                // the insertion is left out.
                 for child in &insert.children {
                     if let docx_rs::InsertChild::Run(run) = child {
                         text.push_str(&extract_run_text(run));
                     }
                 }
             }
-            docx_rs::ParagraphChild::Delete(_) => {
-                // Skip deletions (track changes)
-            }
-            _ => {
-                // Handle other paragraph children if needed
-            }
+            docx_rs::ParagraphChild::Hyperlink(link) => push_children_text(&link.children, text),
+            docx_rs::ParagraphChild::StructuredDataTag(sdt) => push_content_control_text(sdt, text),
+            // Deletions (tracked changes) are not part of the final text.
+            _ => {}
         }
     }
-
-    text.trim().to_string()
 }
 
-/// Extract text from a run using docx-rs features
+fn push_content_control_text(sdt: &docx_rs::StructuredDataTag, text: &mut String) {
+    for child in &sdt.children {
+        match child {
+            docx_rs::StructuredDataTagChild::Run(run) => text.push_str(&extract_run_text(run)),
+            docx_rs::StructuredDataTagChild::Paragraph(para) => {
+                push_children_text(&para.children, text)
+            }
+            docx_rs::StructuredDataTagChild::StructuredDataTag(inner) => {
+                push_content_control_text(inner, text)
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Extract text from a run using docx-rs features. Markers the preparation
+/// pass wrote (note references, field payloads) are left out.
 pub(crate) fn extract_run_text(run: &docx_rs::Run) -> String {
     let mut text = String::new();
 
     for child in &run.children {
         match child {
             docx_rs::RunChild::Text(text_elem) => {
-                text.push_str(&text_elem.text);
+                for segment in split_markers(&text_elem.text) {
+                    if let Segment::Text(piece) = segment {
+                        text.push_str(piece);
+                    }
+                }
             }
             docx_rs::RunChild::Tab(_) => {
                 text.push('\t');
@@ -147,6 +170,25 @@ mod tests {
             .add_run(Run::new().add_text("  Hello, "))
             .add_run(Run::new().add_text("world!  "));
         assert_eq!(extract_paragraph_text(&para), "Hello, world!");
+    }
+
+    #[test]
+    fn extract_paragraph_text_follows_insertions_links_and_content_controls() {
+        use docx_rs::{Delete, Hyperlink, HyperlinkType, Insert, StructuredDataTag};
+        let para = Paragraph::new()
+            .add_run(Run::new().add_text("A "))
+            .add_insert(
+                Insert::new(Run::new().add_text("new "))
+                    .add_delete(Delete::new().add_run(Run::new().add_delete_text("old "))),
+            )
+            .add_delete(Delete::new().add_run(Run::new().add_delete_text("gone ")))
+            .add_hyperlink(
+                Hyperlink::new("x", HyperlinkType::Anchor).add_run(Run::new().add_text("link ")),
+            )
+            .add_structured_data_tag(
+                StructuredDataTag::new().add_run(Run::new().add_text("control")),
+            );
+        assert_eq!(extract_paragraph_text(&para), "A new link control");
     }
 
     #[test]

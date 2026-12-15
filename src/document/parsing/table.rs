@@ -5,10 +5,16 @@
 //! inference for proper alignment.
 
 use super::super::models::*;
-use super::formatting::extract_run_formatting;
+use super::runs::RunWalker;
 
-/// Extract table data from a docx-rs Table
-pub(crate) fn extract_table_data(table: &docx_rs::Table) -> Option<DocumentElement> {
+/// Extract table data from a docx-rs Table. Cell text is the final text of
+/// the cell's paragraphs as `walker` reads them (insertions, links and
+/// content controls included, deletions left out), paragraphs joined with a
+/// space.
+pub(crate) fn extract_table_data(
+    table: &docx_rs::Table,
+    walker: &mut RunWalker,
+) -> Option<DocumentElement> {
     let mut header_cells = Vec::new();
     let mut data_rows = Vec::new();
 
@@ -30,23 +36,23 @@ pub(crate) fn extract_table_data(table: &docx_rs::Table) -> Option<DocumentEleme
             for content in &cell.children {
                 match content {
                     docx_rs::TableCellContent::Paragraph(para) => {
-                        for para_child in &para.children {
-                            if let docx_rs::ParagraphChild::Run(run) = para_child {
-                                // Extract formatting from the first run
-                                if !cell_formatting.bold && !cell_formatting.italic {
-                                    cell_formatting = extract_run_formatting(run);
-                                }
-
-                                for run_child in &run.children {
-                                    if let docx_rs::RunChild::Text(text_elem) = run_child {
-                                        if !cell_text.is_empty() && !cell_text.ends_with(' ') {
-                                            cell_text.push(' ');
-                                        }
-                                        cell_text.push_str(&text_elem.text);
-                                    }
-                                }
+                        let runs = walker.paragraph(para).runs;
+                        let mut para_text = String::new();
+                        for run in runs.iter().filter(|run| !run.is_deleted()) {
+                            // The first bold or italic run sets the cell's
+                            // formatting, else the last run does
+                            if !cell_formatting.bold && !cell_formatting.italic {
+                                cell_formatting = run.formatting.clone();
                             }
+                            para_text.push_str(&run.text);
                         }
+                        if para_text.trim().is_empty() {
+                            continue;
+                        }
+                        if !cell_text.is_empty() && !cell_text.ends_with(' ') {
+                            cell_text.push(' ');
+                        }
+                        cell_text.push_str(&para_text);
                     }
                     _ => {
                         // Handle nested tables or other content if needed
@@ -325,8 +331,10 @@ fn default_alignment_for_type(data_type: CellDataType) -> TextAlignment {
 
 #[cfg(test)]
 mod tests {
+    use super::super::prep::Prepared;
     use super::*;
     use docx_rs::{Paragraph, Run, Table, TableRow};
+    use std::collections::HashMap;
 
     fn docx_cell(text: &str) -> docx_rs::TableCell {
         docx_rs::TableCell::new().add_paragraph(Paragraph::new().add_run(Run::new().add_text(text)))
@@ -532,7 +540,9 @@ mod tests {
             docx_row(&["Gadget", "$20"]),
         ]);
 
-        let element = extract_table_data(&table).expect("table should have content");
+        let prepared = Prepared::default();
+        let mut walker = RunWalker::new(&prepared, &[], HashMap::new());
+        let element = extract_table_data(&table, &mut walker).expect("table should have content");
         let DocumentElement::Table { table: data } = element else {
             panic!("expected a Table element");
         };
@@ -555,7 +565,9 @@ mod tests {
             "This first row is long enough that it will not look like a header",
         ])]);
 
-        let element = extract_table_data(&table).expect("table should have content");
+        let prepared = Prepared::default();
+        let mut walker = RunWalker::new(&prepared, &[], HashMap::new());
+        let element = extract_table_data(&table, &mut walker).expect("table should have content");
         let DocumentElement::Table { table: data } = element else {
             panic!("expected a Table element");
         };
@@ -566,6 +578,34 @@ mod tests {
     #[test]
     fn extract_table_data_returns_none_for_empty_table() {
         let table = Table::new(vec![]);
-        assert!(extract_table_data(&table).is_none());
+        let prepared = Prepared::default();
+        let mut walker = RunWalker::new(&prepared, &[], HashMap::new());
+        assert!(extract_table_data(&table, &mut walker).is_none());
+    }
+
+    #[test]
+    fn extract_table_data_reads_tracked_changes_and_links_in_cells() {
+        use docx_rs::{Delete, Hyperlink, HyperlinkType, Insert};
+        let cell = docx_rs::TableCell::new()
+            .add_paragraph(
+                Paragraph::new()
+                    .add_run(Run::new().add_text("Old"))
+                    .add_insert(Insert::new(Run::new().add_text("er")))
+                    .add_delete(Delete::new().add_run(Run::new().add_delete_text(" gone"))),
+            )
+            .add_paragraph(Paragraph::new().add_hyperlink(
+                Hyperlink::new("x", HyperlinkType::Anchor).add_run(Run::new().add_text("link")),
+            ));
+        let table = Table::new(vec![
+            TableRow::new(vec![docx_cell("Name")]),
+            TableRow::new(vec![cell]),
+        ]);
+        let prepared = Prepared::default();
+        let mut walker = RunWalker::new(&prepared, &[], HashMap::new());
+        let element = extract_table_data(&table, &mut walker).expect("table should have content");
+        let DocumentElement::Table { table: data } = element else {
+            panic!("expected a Table element");
+        };
+        assert_eq!(data.rows[0][0].content, "Older link");
     }
 }

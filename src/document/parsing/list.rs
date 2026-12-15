@@ -51,8 +51,8 @@ pub(crate) fn group_list_items(elements: Vec<DocumentElement>) -> Vec<DocumentEl
     for element in elements {
         match &element {
             DocumentElement::Paragraph { runs } => {
-                // Get the combined text from all runs for list detection
-                let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                // Detect lists on the final text (tracked deletions left out)
+                let text = FormattedRun::final_text(runs);
 
                 if is_likely_list_item(&text) {
                     // Determine if this is an ordered list item
@@ -127,8 +127,8 @@ fn clean_list_item_runs(runs: Vec<FormattedRun>) -> Vec<FormattedRun> {
         return runs;
     }
 
-    // Get the combined text to determine what prefix to remove
-    let combined_text: String = runs.iter().map(|run| run.text.as_str()).collect();
+    // Get the combined final text to determine what prefix to remove
+    let combined_text = FormattedRun::final_text(&runs);
     let text = combined_text.trim();
 
     // Determine what prefix we need to remove
@@ -176,8 +176,9 @@ fn clean_list_item_runs(runs: Vec<FormattedRun>) -> Vec<FormattedRun> {
     let mut chars_to_remove = prefix_to_remove.chars().count();
 
     for run in runs {
-        if chars_to_remove == 0 {
-            // No more prefix to remove, keep this run as-is
+        if chars_to_remove == 0 || run.is_deleted() {
+            // No more prefix to remove (or a deleted run, which is not part
+            // of the text the prefix was found in): keep this run as-is
             result_runs.push(run);
         } else {
             let run_char_count = run.text.chars().count();
@@ -191,7 +192,7 @@ fn clean_list_item_runs(runs: Vec<FormattedRun>) -> Vec<FormattedRun> {
                     result_runs.push(FormattedRun {
                         text: keep_text.trim_start().to_string(),
                         formatting: run.formatting,
-                        ..Default::default()
+                        meta: run.meta,
                     });
                 }
                 chars_to_remove = 0;
