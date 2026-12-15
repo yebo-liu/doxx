@@ -2,6 +2,8 @@
 //! the visual selection. Figures are drawn by the caller in the slots it
 //! returns, because image protocols need the frame.
 
+use unicode_width::UnicodeWidthStr;
+
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -30,11 +32,17 @@ pub struct ReaderView<'a> {
     /// The match under the cursor.
     pub current: Option<usize>,
     pub selection: Option<(Pos, Pos, VisualKind)>,
+    /// Jump labels: the key drawn at a screen position.
+    pub labels: &'a [(Pos, char)],
 }
 
 const MATCH: Style = Style::new().bg(Color::Indexed(240));
 const CURRENT: Style = Style::new().bg(Color::Yellow).fg(Color::Black);
 const SELECTED: Style = Style::new().add_modifier(Modifier::REVERSED);
+const LABEL: Style = Style::new()
+    .fg(Color::Black)
+    .bg(Color::Magenta)
+    .add_modifier(Modifier::BOLD);
 
 impl ReaderView<'_> {
     /// Paint into `area` and return the figure slots that are visible.
@@ -47,6 +55,22 @@ impl ReaderView<'_> {
             let v = &l.lines[line];
             buf.set_line(area.x, y, &Line::from(v.spans.clone()), area.width);
             self.highlight_line(line, area.x, y, buf);
+        }
+        for &(pos, key) in self.labels {
+            if pos.line < self.top || pos.line >= end || pos.col >= area.width {
+                continue;
+            }
+            let (x, y) = (area.x + pos.col, area.y + (pos.line - self.top) as u16);
+            // A label over the left half of a wide char blanks its right half.
+            let wide = buf.cell((x, y)).is_some_and(|c| c.symbol().width() > 1);
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_char(key).set_style(LABEL);
+            }
+            if wide {
+                if let Some(cell) = buf.cell_mut((x + 1, y)) {
+                    cell.set_char(' ');
+                }
+            }
         }
         self.figure_slots(area)
     }
@@ -152,6 +176,7 @@ mod tests {
             matches: &[],
             current: None,
             selection: None,
+            labels: &[],
         };
         view.render(area, &mut buf);
         assert_eq!(row(&buf, 0), "two");
@@ -172,6 +197,7 @@ mod tests {
             matches: &matches,
             current: Some(1),
             selection: None,
+            labels: &[],
         };
         view.render(area, &mut buf);
         assert_eq!(buf[(0, 0)].bg, Color::Indexed(240));
@@ -196,6 +222,7 @@ mod tests {
                 Pos { line: 0, col: 4 },
                 VisualKind::Char,
             )),
+            labels: &[],
         };
         view.render(area, &mut buf);
         let reversed: Vec<bool> = (0..6)
@@ -218,6 +245,7 @@ mod tests {
             matches: &[],
             current: None,
             selection: None,
+            labels: &[],
         };
         let slots = view.render(area, &mut buf);
         assert_eq!(
@@ -232,5 +260,28 @@ mod tests {
         let slots = view.render(area, &mut buf);
         assert_eq!(slots[0].area, Rect::new(0, 2, 20, 2));
         assert!(!slots[0].clip_top);
+    }
+
+    #[test]
+    fn labels_are_drawn_over_cells() {
+        let d = doc(vec![para("abc 地图")]);
+        let l = DocLayout::build(&d, 20, &opts());
+        let area = Rect::new(0, 0, 20, 1);
+        let mut buf = Buffer::empty(area);
+        let labels = [
+            (Pos { line: 0, col: 1 }, 's'),
+            (Pos { line: 0, col: 4 }, 'd'),
+        ];
+        let view = ReaderView {
+            layout: &l,
+            top: 0,
+            matches: &[],
+            current: None,
+            selection: None,
+            labels: &labels,
+        };
+        view.render(area, &mut buf);
+        assert_eq!(row(&buf, 0), "asc d 图");
+        assert_eq!(buf[(1, 0)].bg, Color::Magenta);
     }
 }

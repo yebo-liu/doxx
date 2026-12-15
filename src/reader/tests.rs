@@ -597,3 +597,69 @@ fn section_and_paragraph_motions_land_on_text() {
     r.apply(&l, mv(Motion::ParaBack));
     assert_eq!(l.text_pos(r.cursor), TextPos { block: 1, ch: 0 });
 }
+
+fn ch(c: char) -> KeyEvent {
+    key(KeyCode::Char(c))
+}
+
+#[test]
+fn label_jump_by_pattern_and_label() {
+    let d = doc(vec![para("alpha"), para("beta"), para("alpine")]);
+    let (l, mut r) = layout_of(d, 40, 10);
+    r.apply(&l, Command::Label { structural: false });
+    assert_eq!(r.mode, Mode::Label);
+    r.label_key(&l, ch('a'));
+    r.label_key(&l, ch('l'));
+    let s = r.labels.as_ref().unwrap();
+    // "alpha" at the cursor is not labelled; "alpine" on line 4 is.
+    assert_eq!(s.matches.len(), 2);
+    assert_eq!(s.labels.len(), 1);
+    let key = s.labels[0].key;
+    r.label_key(&l, ch(key));
+    assert_eq!(r.mode, Mode::Normal);
+    assert_eq!(r.cursor, Pos { line: 4, col: 0 });
+    // The jump is recorded.
+    r.apply(&l, Command::JumpOlder { count: None });
+    assert_eq!(r.cursor, Pos { line: 0, col: 0 });
+}
+
+#[test]
+fn label_enter_esc_and_not_found() {
+    let d = doc(vec![para("one"), para("two"), para("one")]);
+    let (l, mut r) = layout_of(d, 40, 10);
+    r.apply(&l, Command::Label { structural: false });
+    r.label_key(&l, ch('o'));
+    r.label_key(&l, key(KeyCode::Enter));
+    assert_eq!(r.cursor.line, 2);
+    r.apply(&l, Command::Label { structural: false });
+    r.label_key(&l, key(KeyCode::Esc));
+    assert_eq!(r.mode, Mode::Normal);
+    assert_eq!(r.cursor.line, 2);
+    r.apply(&l, Command::Label { structural: false });
+    let out = r.label_key(&l, ch('z'));
+    assert_eq!(out, Outcome::Message("Pattern not found: z".into()));
+    assert_eq!(r.mode, Mode::Normal);
+}
+
+#[test]
+fn structural_labels_keep_visual_mode() {
+    let d = doc(vec![para("one"), para("two"), para("three")]);
+    let (l, mut r) = layout_of(d, 40, 10);
+    r.apply(&l, Command::Visual(VisualKind::Char));
+    r.apply(&l, Command::Label { structural: true });
+    assert!(r.selection().is_some());
+    let target = r
+        .labels
+        .as_ref()
+        .unwrap()
+        .labels
+        .iter()
+        .find(|t| t.pos.line == 4)
+        .unwrap()
+        .key;
+    r.label_key(&l, ch(target));
+    assert!(matches!(r.mode, Mode::Visual { .. }));
+    assert_eq!(r.cursor, Pos { line: 4, col: 0 });
+    let text = yanked(r.apply(&l, yank(YankTarget::Selection)));
+    assert_eq!(text, "one\n\ntwo\n\nt");
+}

@@ -264,6 +264,8 @@ impl App {
         self.message = None;
         let outcome = if self.reader.mode == Mode::Prompt {
             self.reader.prompt_key(&self.layout, key)
+        } else if self.reader.mode == Mode::Label {
+            self.reader.label_key(&self.layout, key)
         } else if self.vim {
             match self.custom.get(&binding(key)).copied() {
                 Some(action) if self.parser.is_idle() => self.run_action(action),

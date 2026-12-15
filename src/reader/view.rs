@@ -3,6 +3,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::labels::{self, LabelSession};
 use super::marks::{JumpList, Marks};
 use super::search::{Prompt, SearchState};
 use super::{select, text};
@@ -40,6 +41,8 @@ pub enum Mode {
     },
     /// Typing a search (`/` or `?`).
     Prompt,
+    /// Choosing a jump label (`s`, `S`).
+    Label,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +61,8 @@ pub struct ReaderState {
     pub search: SearchState,
     /// Search matches are highlighted.
     pub highlight: bool,
+    /// The label jump in progress, in `Mode::Label`.
+    pub labels: Option<LabelSession>,
     last_find: Option<(FindKind, char)>,
 }
 
@@ -77,6 +82,7 @@ impl ReaderState {
                 ..SearchState::default()
             },
             highlight: true,
+            labels: None,
             last_find: None,
         }
     }
@@ -93,7 +99,11 @@ impl ReaderState {
 
     /// The current selection, ordered, while in visual mode.
     pub fn selection(&self) -> Option<(Pos, Pos, VisualKind)> {
-        match self.mode {
+        let mode = match (&self.mode, &self.labels) {
+            (Mode::Label, Some(s)) => s.prev,
+            _ => self.mode,
+        };
+        match mode {
             Mode::Visual { kind, anchor } => {
                 let (a, b) = if anchor <= self.cursor {
                     (anchor, self.cursor)
@@ -114,6 +124,8 @@ impl ReaderState {
     /// Keep the cursor's source position (and its row on screen) across a
     /// relayout for a new width.
     pub fn relayout(&mut self, old: &DocLayout, new: &DocLayout) {
+        // Labels point at screen cells of the old layout.
+        self.cancel_labels();
         let row = self.cursor.line.saturating_sub(self.top);
         let map = |p: Pos| new.screen_pos(old.text_pos(p));
         self.cursor = map(self.cursor);
@@ -246,6 +258,9 @@ impl ReaderState {
             Command::ToggleOutline => return Outcome::OpenOutline,
             Command::CopyDocument => return Outcome::CopyDocument,
             Command::CommandLine => return Outcome::CommandLine,
+            Command::Label { structural } if !l.is_empty() => {
+                return self.start_labels(l, structural)
+            }
             _ if l.is_empty() => return Outcome::None,
             _ => {}
         }
@@ -769,6 +784,104 @@ impl ReaderState {
         self.search.set_query(l, Query::new(&text));
         self.search.forward = p.forward;
         self.search_step(l, p.forward, 1)
+    }
+
+    /// `s` or `S`: start choosing a jump label.
+    fn start_labels(&mut self, l: &DocLayout, structural: bool) -> Outcome {
+        let labels = if structural {
+            labels::block_labels(l, self.top, self.height as usize, self.cursor)
+        } else {
+            Vec::new()
+        };
+        if structural && labels.is_empty() {
+            return Outcome::Message("No targets".into());
+        }
+        let prev = match self.mode {
+            Mode::Visual { .. } => self.mode,
+            _ => Mode::Normal,
+        };
+        self.labels = Some(LabelSession {
+            structural,
+            pattern: String::new(),
+            matches: Vec::new(),
+            labels,
+            prev,
+        });
+        self.mode = Mode::Label;
+        Outcome::None
+    }
+
+    /// Leave label mode without moving.
+    pub fn cancel_labels(&mut self) {
+        if let Some(s) = self.labels.take() {
+            self.mode = s.prev;
+        }
+    }
+
+    /// A key while choosing a label.
+    pub fn label_key(&mut self, l: &DocLayout, key: KeyEvent) -> Outcome {
+        let Some(mut s) = self.labels.take() else {
+            self.mode = Mode::Normal;
+            return Outcome::None;
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let jump = |me: &mut Self, s: &LabelSession, pos: Pos| {
+            me.mode = s.prev;
+            me.record_jump(l);
+            me.cursor = pos;
+            me.want_col = pos.col;
+            me.clamp_view(l);
+            Outcome::None
+        };
+        match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Char('c') if ctrl => {}
+            KeyCode::Enter => {
+                if let Some(first) = s.labels.first() {
+                    return jump(self, &s, first.pos);
+                }
+            }
+            KeyCode::Backspace if !s.structural && !s.pattern.is_empty() => {
+                s.pattern.pop();
+                self.refresh_labels(l, &mut s);
+                self.labels = Some(s);
+                return Outcome::None;
+            }
+            KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                if let Some(target) = s.labels.iter().find(|t| t.key == c) {
+                    let pos = target.pos;
+                    return jump(self, &s, pos);
+                }
+                if !s.structural {
+                    s.pattern.push(c);
+                    self.refresh_labels(l, &mut s);
+                    if s.matches.is_empty() {
+                        self.mode = s.prev;
+                        return Outcome::Message(format!("Pattern not found: {}", s.pattern));
+                    }
+                    self.labels = Some(s);
+                    return Outcome::None;
+                }
+            }
+            _ => {
+                self.labels = Some(s);
+                return Outcome::None;
+            }
+        }
+        self.mode = s.prev;
+        Outcome::None
+    }
+
+    fn refresh_labels(&self, l: &DocLayout, s: &mut LabelSession) {
+        if s.pattern.is_empty() {
+            s.matches.clear();
+            s.labels.clear();
+            return;
+        }
+        let (matches, labels) =
+            labels::pattern_labels(l, self.top, self.height as usize, self.cursor, &s.pattern);
+        s.matches = matches;
+        s.labels = labels;
     }
 }
 

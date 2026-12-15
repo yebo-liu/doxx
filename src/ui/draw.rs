@@ -15,6 +15,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{App, View};
 use crate::keymap::{Action, Keymap};
+use crate::layout::Pos;
 use crate::reader::Mode;
 use crate::vim::VisualKind;
 use crate::widgets::ReaderView;
@@ -59,16 +60,23 @@ fn draw_document(f: &mut Frame, area: Rect, app: &mut App) {
     let top = app.display_top();
     let l = &app.layout;
     let r = &app.reader;
+    let labels: Vec<(Pos, char)> = r
+        .labels
+        .as_ref()
+        .map(|s| s.labels.iter().map(|t| (t.at, t.key)).collect())
+        .unwrap_or_default();
+    let (matches, current) = match &r.labels {
+        Some(s) => (&s.matches[..], None),
+        None if r.highlight => (&r.search.matches[..], r.current_match(l)),
+        None => (&[][..], None),
+    };
     let view = ReaderView {
         layout: l,
         top,
-        matches: if r.highlight { &r.search.matches } else { &[] },
-        current: if r.highlight {
-            r.current_match(l)
-        } else {
-            None
-        },
+        matches,
+        current,
         selection: r.selection(),
+        labels: &labels,
     };
     let slots = view.render(text, f.buffer_mut());
     if app.anim.is_none() {
@@ -135,6 +143,7 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
             },
         ) => (" V-LINE ", Color::Magenta),
         (_, Mode::Prompt) => (" SEARCH ", Color::Yellow),
+        (_, Mode::Label) => (" JUMP ", Color::Magenta),
         _ => (" NORMAL ", Color::Blue),
     };
     let base = Style::default().fg(Color::White).bg(Color::DarkGray);
@@ -188,6 +197,15 @@ fn draw_message(f: &mut Frame, area: Rect, app: &mut App) {
         let width = text.width() as u16;
         f.render_widget(Paragraph::new(text), area);
         f.set_cursor_position((area.x + width.min(area.width.saturating_sub(1)), area.y));
+        return;
+    }
+    if let Some(s) = &app.reader.labels {
+        let text = if s.structural {
+            "Jump: press a label".to_string()
+        } else {
+            format!("Jump: {}", s.pattern)
+        };
+        f.render_widget(Paragraph::new(text), area);
         return;
     }
     if let Some(m) = &app.message {
