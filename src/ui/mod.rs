@@ -149,6 +149,7 @@ impl App {
         let opts = LayoutOptions {
             color: self.color,
             figure_rows: self.figures.rows(text.width, text.height),
+            folds: Default::default(),
         };
         let new = DocLayout::build(&self.document, text.width, &opts);
         if self.layout.is_empty() {
@@ -357,6 +358,7 @@ impl App {
                     Err(e) => e,
                 });
             }
+            Outcome::CommandLine => {}
             Outcome::Animate { from_top } => {
                 if self.smooth_scroll {
                     self.anim = Some(Animation {

@@ -190,6 +190,64 @@ pub enum Command {
     ToggleHelp,
     /// Copy the whole document (legacy presets' `c`).
     CopyDocument,
+    /// `zc`, `zo`, `za`, `zM`, ...
+    Fold(Fold),
+    /// `s` (labels on matches of typed text) or `S` (labels on block starts).
+    Label {
+        structural: bool,
+    },
+    /// `:`
+    CommandLine,
+}
+
+/// Fold commands. See `docs/superpowers/specs/2026-12-15-vim-plus-design.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fold {
+    /// `zc`: close the innermost open section containing the cursor.
+    Close,
+    /// `zo`: open the closed fold under the cursor.
+    Open,
+    /// `za`
+    Toggle,
+    /// `zC`: close the section and every section inside it.
+    CloseRecursive,
+    /// `zO`
+    OpenRecursive,
+    /// `zA`
+    ToggleRecursive,
+    /// `zM`
+    CloseAll,
+    /// `zR`
+    OpenAll,
+    /// `zm`: close one more heading level.
+    More,
+    /// `zr`: open one more heading level.
+    Less,
+}
+
+/// What the parser is waiting for, for the which-key panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingKind {
+    G,
+    Z,
+    BigZ,
+    Bracket {
+        forward: bool,
+    },
+    /// `m`
+    Mark,
+    /// `'` or `` ` ``
+    Quote {
+        exact: bool,
+    },
+    /// `f` `F` `t` `T`: any character follows, no panel.
+    Find,
+    /// `i` / `a` after `y` or in visual mode.
+    Object {
+        around: bool,
+    },
+    /// `y` waiting for its target.
+    Yank,
 }
 
 /// Result of feeding one key to the parser.

@@ -13,7 +13,7 @@ pub mod search;
 pub mod test_util;
 mod wrap;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use ratatui::text::Span;
@@ -103,6 +103,8 @@ pub struct Block {
     /// False for table rows after the first row of their table, so `{` `}`
     /// treat a table as one paragraph.
     pub para_start: bool,
+    /// Inside a closed fold: `lines` is empty, at the closed heading's first line.
+    pub hidden: bool,
 }
 
 // `level`, `element` and `block` are for folds and the sidebar (later parts).
@@ -130,6 +132,21 @@ pub struct LayoutOptions {
     /// Rows for each figure that can be drawn, by element index. Figures not
     /// listed are shown as a caption line only.
     pub figure_rows: HashMap<usize, u16>,
+    /// Element indices of headings whose section is folded (closed).
+    pub folds: HashSet<usize>,
+}
+
+/// A heading's section: the heading and every element up to the next heading
+/// of the same or a higher level. Listed whatever the folds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Section {
+    /// Element index of the heading.
+    pub element: usize,
+    pub level: u8,
+    /// First element after the section (exclusive end).
+    pub end: usize,
+    /// The heading's block.
+    pub block: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -141,6 +158,8 @@ pub struct DocLayout {
     pub element_first_line: Vec<usize>,
     pub headings: Vec<HeadingRef>,
     pub figures: Vec<FigureRef>,
+    /// Every heading's section, in document order.
+    pub sections: Vec<Section>,
 }
 
 impl DocLayout {

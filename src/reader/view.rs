@@ -27,6 +27,8 @@ pub enum Outcome {
     Animate {
         from_top: usize,
     },
+    /// Open the `:` command line.
+    CommandLine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,6 +245,7 @@ impl ReaderState {
             Command::ToggleHelp => return Outcome::ToggleHelp,
             Command::ToggleOutline => return Outcome::OpenOutline,
             Command::CopyDocument => return Outcome::CopyDocument,
+            Command::CommandLine => return Outcome::CommandLine,
             _ if l.is_empty() => return Outcome::None,
             _ => {}
         }
@@ -347,10 +350,13 @@ impl ReaderState {
                 }
                 Outcome::None
             }
+            // Folds: part 2, task 2. Labels: part 2, task 4.
+            Command::Fold(_) | Command::Label { .. } => Outcome::None,
             Command::Quit
             | Command::ToggleHelp
             | Command::ToggleOutline
-            | Command::CopyDocument => Outcome::None,
+            | Command::CopyDocument
+            | Command::CommandLine => Outcome::None,
         }
     }
 

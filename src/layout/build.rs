@@ -85,6 +85,7 @@ impl Builder<'_> {
             text,
             lines: start..start,
             para_start,
+            hidden: false,
         });
         self.out.blocks.len() - 1
     }
