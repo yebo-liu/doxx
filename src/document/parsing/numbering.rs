@@ -256,7 +256,10 @@ impl HeadingNumberTracker {
 }
 
 /// Analyze document structure to determine if automatic numbering should be enabled
-pub(crate) fn analyze_heading_structure(document: &docx_rs::Document) -> bool {
+pub(crate) fn analyze_heading_structure(
+    document: &docx_rs::Document,
+    styles: &super::heading::HeadingStyles,
+) -> bool {
     let mut heading_count = 0;
     let mut has_explicit_numbering = false;
     let mut level_counts = [0u32; 6]; // Count headings at each level
@@ -266,7 +269,7 @@ pub(crate) fn analyze_heading_structure(document: &docx_rs::Document) -> bool {
             // Note: detect_heading_from_paragraph_style and extract_paragraph_text
             // will be in the heading/formatting modules, but we use them here
             // This creates a circular dependency that we'll resolve in later phases
-            if let Some(heading_level) = super::heading::detect_heading_from_paragraph_style(para) {
+            if let Some(heading_level) = styles.level(para) {
                 let text = super::formatting::extract_paragraph_text(para);
 
                 // Check if this heading has explicit numbering in the text

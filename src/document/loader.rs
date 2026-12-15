@@ -23,7 +23,9 @@ use super::parsing::list::group_list_items;
 // Import text extraction
 use super::parsing::formatting::extract_paragraph_text;
 // Import heading detection
-use super::parsing::heading::{detect_heading_from_text, detect_heading_with_numbering};
+use super::parsing::heading::{
+    detect_heading_from_text, detect_heading_with_numbering, HeadingStyles,
+};
 // Import table extraction
 use super::parsing::table::extract_table_data;
 // Import the preparation pass and the run walker
@@ -41,6 +43,8 @@ struct ParsingState<'a> {
     word_count: usize,
     numbering_resolver: NumberingResolver,
     heading_tracker: HeadingNumberTracker,
+    /// Heading level of each paragraph style.
+    heading_styles: HeadingStyles,
     image_extractor: Option<ImageExtractor>,
     /// Reads every paragraph's runs, following fields, comment ranges and
     /// notes across paragraphs.
@@ -78,11 +82,13 @@ pub fn load_document(file_path: &Path, image_options: ImageOptions) -> Result<Do
         comment_index.entry(comment.id).or_insert(index);
     }
 
+    let heading_styles = HeadingStyles::new(&docx.styles);
     let mut state = ParsingState {
         elements: Vec::new(),
         word_count: 0,
         numbering_resolver: NumberingResolver::build_from_docx(&docx.numberings),
-        heading_tracker: build_heading_tracker(&docx.document),
+        heading_tracker: build_heading_tracker(&docx.document, &heading_styles),
+        heading_styles,
         image_extractor: build_image_extractor(&image_options, file_path)?,
         walker: RunWalker::new(&prepared, &docx.hyperlinks, comment_index),
     };
@@ -191,9 +197,12 @@ fn extract_title(file_path: &Path) -> String {
 
 /// Build a heading number tracker, enabling auto-numbering if the document's
 /// heading structure suggests it wasn't explicitly numbered by the author.
-fn build_heading_tracker(document: &docx_rs::Document) -> HeadingNumberTracker {
+fn build_heading_tracker(
+    document: &docx_rs::Document,
+    styles: &HeadingStyles,
+) -> HeadingNumberTracker {
     let mut tracker = HeadingNumberTracker::new();
-    if analyze_heading_structure(document) {
+    if analyze_heading_structure(document, styles) {
         tracker.enable_auto_numbering();
     }
     tracker
@@ -260,7 +269,7 @@ fn process_paragraph(para: &docx_rs::Paragraph, state: &mut ParsingState) {
         state.word_count += total_text.split_whitespace().count();
 
         // Check for heading with potential numbering
-        let heading_info = detect_heading_with_numbering(para, &total_text);
+        let heading_info = detect_heading_with_numbering(para, &total_text, &state.heading_styles);
 
         // Priority: code block > list numbering > heading style > text heuristics
         push_paragraph_element(

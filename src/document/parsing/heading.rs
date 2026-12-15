@@ -4,29 +4,84 @@
 //! including style-based detection, text-based heuristics, and
 //! numbering extraction.
 
+use std::collections::HashMap;
+
 use super::super::cleanup::is_likely_sentence;
 use super::super::models::*;
 use super::formatting::{extract_numbering_info, reconstruct_heading_number};
 use super::list::is_likely_list_item;
 use super::numbering::{extract_heading_number_from_text, HeadingInfo};
 
-/// Detect heading level from Word paragraph style
-pub(crate) fn detect_heading_from_paragraph_style(para: &docx_rs::Paragraph) -> Option<u8> {
-    // Try to access paragraph properties and style
-    if let Some(style) = &para.property.style {
-        // Check for heading styles (Heading1, Heading2, etc.)
-        if style.val.starts_with("Heading") || style.val.starts_with("heading") {
-            if let Some(level_char) = style.val.chars().last() {
-                if let Some(level) = level_char.to_digit(10) {
-                    return Some(level.min(6) as u8);
-                }
-            }
-            // Default to level 1 for unspecified heading styles
-            return Some(1);
-        }
+/// Heading levels of a document's paragraph styles. A style is a heading
+/// when its id or name says so (`Heading2`, `heading 2`; Word writes the
+/// English name even in other languages, where ids may be `2` or a GUID),
+/// when it sets an outline level, or when the style it is based on is one.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct HeadingStyles {
+    levels: HashMap<String, Option<u8>>,
+}
+
+impl HeadingStyles {
+    pub(crate) fn new(styles: &docx_rs::Styles) -> Self {
+        let by_id: HashMap<&str, &docx_rs::Style> = styles
+            .styles
+            .iter()
+            .filter(|s| s.style_type == docx_rs::StyleType::Paragraph)
+            .map(|s| (s.style_id.as_str(), s))
+            .collect();
+        let levels = by_id
+            .keys()
+            .map(|id| (id.to_string(), style_level(&by_id, id, 0)))
+            .collect();
+        Self { levels }
     }
 
-    None
+    /// The heading level of `para`: its own outline level, else its style's.
+    pub(crate) fn level(&self, para: &docx_rs::Paragraph) -> Option<u8> {
+        if let Some(outline) = &para.property.outline_lvl {
+            return outline_level(outline.v);
+        }
+        let id = &para.property.style.as_ref()?.val;
+        match self.levels.get(id) {
+            Some(level) => *level,
+            None => level_from_id(id),
+        }
+    }
+}
+
+/// Outline levels 0-8 are headings 1-9 (capped at 6); 9 is body text.
+fn outline_level(v: usize) -> Option<u8> {
+    (v < 9).then(|| (v + 1).min(6) as u8)
+}
+
+/// `Heading1`, `heading2`, `Heading` (level 1).
+fn level_from_id(id: &str) -> Option<u8> {
+    if !(id.starts_with("Heading") || id.starts_with("heading")) {
+        return None;
+    }
+    match id.chars().last().and_then(|c| c.to_digit(10)) {
+        Some(level) => Some(level.clamp(1, 6) as u8),
+        None => Some(1),
+    }
+}
+
+fn style_level(by_id: &HashMap<&str, &docx_rs::Style>, id: &str, depth: usize) -> Option<u8> {
+    if let Some(level) = level_from_id(id) {
+        return Some(level);
+    }
+    let style = by_id.get(id)?;
+    if let Some(n) = style.name.get_heading_number() {
+        return Some(n.clamp(1, 6) as u8);
+    }
+    if let Some(outline) = &style.paragraph_property.outline_lvl {
+        return outline_level(outline.v);
+    }
+    if depth >= 10 {
+        return None;
+    }
+    // `BasedOn` keeps its value private; it serializes as the style id.
+    let parent = serde_json::to_value(style.based_on.as_ref()?).ok()?;
+    style_level(by_id, parent.as_str()?, depth + 1)
 }
 
 /// Detect heading with automatic or manual numbering. `text` is the
@@ -35,9 +90,10 @@ pub(crate) fn detect_heading_from_paragraph_style(para: &docx_rs::Paragraph) -> 
 pub(crate) fn detect_heading_with_numbering(
     para: &docx_rs::Paragraph,
     text: &str,
+    styles: &HeadingStyles,
 ) -> Option<HeadingInfo> {
     // First check if this is a heading style
-    let heading_level = detect_heading_from_paragraph_style(para)?;
+    let heading_level = styles.level(para)?;
 
     let text = text.trim().to_string();
 
@@ -164,6 +220,44 @@ pub(crate) fn determine_heading_level_from_text(text: &str) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use docx_rs::{Paragraph, Style, StyleType, Styles};
+
+    fn styles() -> HeadingStyles {
+        let styles = Styles::new()
+            .add_style(Style::new("Heading2", StyleType::Paragraph).name("heading 2"))
+            .add_style(
+                Style::new("71e7dc79-1ff7", StyleType::Paragraph)
+                    .name("71e7dc79-1ff7")
+                    .based_on("Heading2"),
+            )
+            .add_style(Style::new("3", StyleType::Paragraph).name("heading 3"))
+            .add_style(Style::new("Chapter", StyleType::Paragraph).outline_lvl(0))
+            .add_style(Style::new("Quote", StyleType::Paragraph).based_on("Normal"))
+            .add_style(Style::new("Normal", StyleType::Paragraph).name("Normal"));
+        HeadingStyles::new(&styles)
+    }
+
+    fn styled(id: &str) -> Paragraph {
+        Paragraph::new().style(id)
+    }
+
+    #[test]
+    fn heading_styles_follow_names_outline_levels_and_based_on() {
+        let s = styles();
+        assert_eq!(s.level(&styled("Heading2")), Some(2));
+        assert_eq!(s.level(&styled("71e7dc79-1ff7")), Some(2));
+        assert_eq!(s.level(&styled("3")), Some(3));
+        assert_eq!(s.level(&styled("Chapter")), Some(1));
+        assert_eq!(s.level(&styled("Quote")), None);
+        assert_eq!(s.level(&styled("Normal")), None);
+        // A style missing from styles.xml still reads from its id.
+        assert_eq!(s.level(&styled("Heading4")), Some(4));
+        assert_eq!(s.level(&Paragraph::new()), None);
+        // The paragraph's own outline level wins; 9 is body text.
+        assert_eq!(s.level(&styled("Normal").outline_lvl(1)), Some(2));
+        assert_eq!(s.level(&styled("Heading2").outline_lvl(9)), None);
+    }
+
     use super::*;
 
     #[test]
