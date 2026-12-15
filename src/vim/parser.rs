@@ -1,23 +1,974 @@
-//! Key sequence parser. Placeholder until implemented (see the plan, Task 4).
+//! Key sequence parser: a small state machine from key events to [`Command`]s.
+//!
+//! The state is a count being typed, an optional `y` waiting for its target
+//! (with the count typed before it), and an optional one-key prefix such as
+//! `g` or `f`. Each key extends that state ([`Feed::Pending`]), completes a
+//! command ([`Feed::Command`]), or breaks the sequence ([`Feed::Ignored`]),
+//! which clears the state without rereading the key as a fresh command.
 
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::Feed;
+use super::{Command, Feed, FindKind, Motion, Scroll, TextObject, VisualKind, YankTarget};
 
+/// A key that waits for one more key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prefix {
+    /// `g`: `gg`, `ge`, `gE`, `gj`, `gk`.
+    G,
+    /// `z`: `zz`, `zt`, `zb`.
+    Z,
+    /// `Z`: `ZZ`, `ZQ`.
+    BigZ,
+    /// `[` (forward = false) or `]` (forward = true); the same key again completes it.
+    Bracket { forward: bool },
+    /// `m`: the next key names the mark to set.
+    Mark,
+    /// `'` (exact = false) or `` ` `` (exact = true): the next key names the mark.
+    Quote { exact: bool },
+    /// `f`, `F`, `t`, `T`: the next key is the character to find.
+    Find(FindKind),
+    /// `i` or `a` after `y` or in visual mode: the next key names the object.
+    Object { around: bool },
+}
+
+impl Prefix {
+    /// True when the prefix completes to a motion or text object, so it may follow `y`.
+    fn ends_in_target(self) -> bool {
+        matches!(
+            self,
+            Prefix::G | Prefix::Bracket { .. } | Prefix::Find(_) | Prefix::Object { .. }
+        )
+    }
+}
+
+/// A key event reduced to what the key table matches on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Key {
+    /// A character with no modifier; Shift is already in the character (`G`).
+    Char(char),
+    /// Ctrl plus a character.
+    Ctrl(char),
+    /// A non-character key with no modifiers.
+    Special(KeyCode),
+}
+
+impl Key {
+    /// `None` for combinations the parser never binds (Alt, Shift-arrow, Ctrl-Home, ...).
+    fn from_event(event: KeyEvent) -> Option<Key> {
+        match event.code {
+            KeyCode::Char(c) => {
+                // Terminals report `G` as Shift + 'G': the character already says it.
+                let mods = event.modifiers - KeyModifiers::SHIFT;
+                if mods.is_empty() {
+                    Some(Key::Char(c))
+                } else if mods == KeyModifiers::CONTROL {
+                    Some(Key::Ctrl(c))
+                } else {
+                    None
+                }
+            }
+            code if event.modifiers.is_empty() => Some(Key::Special(code)),
+            _ => None,
+        }
+    }
+}
+
+/// What a key (or a completed prefix) means, before counts and a pending `y` apply.
+#[derive(Debug, Clone, Copy)]
+enum Action {
+    /// Moves the cursor, or is what a pending `y` yanks over.
+    Motion(Motion),
+    /// Scrolls the view.
+    Scroll(Scroll),
+    /// Any other complete command; none of these may follow `y`.
+    Command(Command),
+    /// Wait for one more key.
+    Prefix(Prefix),
+    /// `y` in normal mode: start a yank, or `yy` when one is pending.
+    Yank,
+    /// `i`/`a` + `w W s p`.
+    Object(TextObject),
+}
+
+/// A `y` waiting for its target.
+#[derive(Debug, Clone, Copy)]
+struct PendingYank {
+    /// Count typed before the `y` (the `2` in `2y3w`).
+    count: Option<usize>,
+}
+
+/// Turns key events into reader [`Command`]s, one key at a time.
+///
+/// Counts may come before a command (`3w`) and on both sides of `y`
+/// (`2y3w` yanks over 6 words). A key that does not continue the pending
+/// sequence clears it and is reported as [`Feed::Ignored`].
 #[derive(Debug, Default)]
-pub struct VimParser {}
+pub struct VimParser {
+    /// Count being typed: before the command, or after `y` when one is pending.
+    count: Option<usize>,
+    yank: Option<PendingYank>,
+    prefix: Option<Prefix>,
+    /// Keys of the pending sequence, for the status row.
+    keys: String,
+}
 
 impl VimParser {
     /// Feed one key. `in_visual` changes the meaning of `o`, `y`, `i` and `a`.
-    pub fn feed(&mut self, _key: KeyEvent, _in_visual: bool) -> Feed {
-        Feed::Ignored
+    pub fn feed(&mut self, event: KeyEvent, in_visual: bool) -> Feed {
+        let Some(key) = Key::from_event(event) else {
+            return self.ignore();
+        };
+        if matches!(key, Key::Special(KeyCode::Esc) | Key::Ctrl('c')) {
+            return self.finish(Command::Escape);
+        }
+        if let Key::Char(c) = key {
+            self.keys.push(c);
+        }
+        let action = match self.prefix.take() {
+            Some(prefix) => complete(prefix, key),
+            None => {
+                if let Some(digit) = self.count_digit(key) {
+                    let count = self.count.unwrap_or(0);
+                    self.count = Some(count.saturating_mul(10).saturating_add(digit));
+                    return self.pending();
+                }
+                lookup(key, self.total_count(), in_visual, self.yank.is_some())
+            }
+        };
+        match action {
+            Some(action) => self.apply(action),
+            None => self.ignore(),
+        }
     }
 
     /// True when no count or prefix is pending.
     pub fn is_idle(&self) -> bool {
-        true
+        self.count.is_none() && self.yank.is_none() && self.prefix.is_none()
     }
 
     /// Drop any pending count or prefix.
-    pub fn reset(&mut self) {}
+    pub fn reset(&mut self) {
+        self.count = None;
+        self.yank = None;
+        self.prefix = None;
+        self.keys.clear();
+    }
+
+    /// The digit `key` adds to the count: `1`-`9` always, `0` only once a count has started.
+    fn count_digit(&self, key: Key) -> Option<usize> {
+        let Key::Char(c) = key else { return None };
+        let digit = c.to_digit(10)? as usize;
+        (digit != 0 || self.count.is_some()).then_some(digit)
+    }
+
+    /// The count a command gets: the counts before and after `y`, multiplied.
+    fn total_count(&self) -> Option<usize> {
+        let before = self.yank.and_then(|yank| yank.count);
+        match (before, self.count) {
+            (Some(a), Some(b)) => Some(a.saturating_mul(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Apply counts and a pending `y` to what the key meant.
+    fn apply(&mut self, action: Action) -> Feed {
+        let count = self.total_count();
+        let yanking = self.yank.is_some();
+        match action {
+            Action::Motion(motion) if yanking => self.finish(Command::Yank {
+                target: YankTarget::Motion(motion),
+                count,
+            }),
+            Action::Motion(motion) => self.finish(Command::Move { motion, count }),
+            Action::Object(object) if yanking => self.finish(Command::Yank {
+                target: YankTarget::Object(object),
+                count,
+            }),
+            Action::Object(object) => self.finish(Command::SelectObject(object)),
+            Action::Yank if yanking => self.finish(Command::Yank {
+                target: YankTarget::Line,
+                count,
+            }),
+            Action::Yank => {
+                self.yank = Some(PendingYank {
+                    count: self.count.take(),
+                });
+                self.pending()
+            }
+            Action::Prefix(prefix) if !yanking || prefix.ends_in_target() => {
+                self.prefix = Some(prefix);
+                self.pending()
+            }
+            Action::Scroll(scroll) if !yanking => self.finish(Command::Scroll { scroll, count }),
+            Action::Command(command) if !yanking => self.finish(command),
+            Action::Prefix(_) | Action::Scroll(_) | Action::Command(_) => self.ignore(),
+        }
+    }
+
+    fn pending(&self) -> Feed {
+        Feed::Pending(self.keys.clone())
+    }
+
+    fn finish(&mut self, command: Command) -> Feed {
+        self.reset();
+        Feed::Command(command)
+    }
+
+    fn ignore(&mut self) -> Feed {
+        self.reset();
+        Feed::Ignored
+    }
+}
+
+/// The key table: what `key` means when no prefix is pending. `count` is the
+/// count the command would get; `yanking` is true while `y` waits for a target.
+fn lookup(key: Key, count: Option<usize>, visual: bool, yanking: bool) -> Option<Action> {
+    use Action::{Command as Cmd, Motion as Mv, Prefix as Pre, Scroll as Sc};
+
+    let action = match key {
+        Key::Char(c) => match c {
+            'h' => Mv(Motion::Left),
+            'l' => Mv(Motion::Right),
+            'j' => Mv(Motion::Down),
+            'k' => Mv(Motion::Up),
+            '0' => Mv(Motion::LineStart),
+            '^' => Mv(Motion::FirstNonBlank),
+            '$' => Mv(Motion::LineEnd),
+            'w' => Mv(Motion::WordFwd { big: false }),
+            'W' => Mv(Motion::WordFwd { big: true }),
+            'b' => Mv(Motion::WordBack { big: false }),
+            'B' => Mv(Motion::WordBack { big: true }),
+            'e' => Mv(Motion::WordEnd { big: false }),
+            'E' => Mv(Motion::WordEnd { big: true }),
+            ';' => Mv(Motion::RepeatFind { reverse: false }),
+            ',' => Mv(Motion::RepeatFind { reverse: true }),
+            '(' => Mv(Motion::SentenceBack),
+            ')' => Mv(Motion::SentenceFwd),
+            '{' => Mv(Motion::ParaBack),
+            '}' => Mv(Motion::ParaFwd),
+            'G' => Mv(Motion::FileEnd),
+            '%' if count.is_some() => Mv(Motion::Percent),
+            'H' => Mv(Motion::WindowTop),
+            'M' => Mv(Motion::WindowMiddle),
+            'L' => Mv(Motion::WindowBottom),
+
+            'f' => Pre(Prefix::Find(FindKind::F)),
+            'F' => Pre(Prefix::Find(FindKind::BackF)),
+            't' => Pre(Prefix::Find(FindKind::T)),
+            'T' => Pre(Prefix::Find(FindKind::BackT)),
+            'g' => Pre(Prefix::G),
+            'z' => Pre(Prefix::Z),
+            'Z' => Pre(Prefix::BigZ),
+            '[' => Pre(Prefix::Bracket { forward: false }),
+            ']' => Pre(Prefix::Bracket { forward: true }),
+            'm' => Pre(Prefix::Mark),
+            '\'' => Pre(Prefix::Quote { exact: false }),
+            '`' => Pre(Prefix::Quote { exact: true }),
+            'i' | 'a' if visual || yanking => Pre(Prefix::Object { around: c == 'a' }),
+
+            'y' if visual => Cmd(Command::Yank {
+                target: YankTarget::Selection,
+                count: None,
+            }),
+            'y' => Action::Yank,
+            'o' if visual => Cmd(Command::SwapVisualEnds),
+            'o' => Cmd(Command::ToggleOutline),
+            'v' => Cmd(Command::Visual(VisualKind::Char)),
+            'V' => Cmd(Command::Visual(VisualKind::Line)),
+
+            'd' => Sc(Scroll::HalfDown),
+            'u' => Sc(Scroll::HalfUp),
+            ' ' => Sc(Scroll::PageDown),
+
+            '/' => Cmd(Command::StartSearch { forward: true }),
+            '?' => Cmd(Command::StartSearch { forward: false }),
+            'n' => Cmd(Command::SearchNext {
+                reverse: false,
+                count,
+            }),
+            'N' => Cmd(Command::SearchNext {
+                reverse: true,
+                count,
+            }),
+            '*' => Cmd(Command::SearchWord {
+                forward: true,
+                count,
+            }),
+            '#' => Cmd(Command::SearchWord {
+                forward: false,
+                count,
+            }),
+
+            'q' => Cmd(Command::Quit),
+            _ => return None,
+        },
+        Key::Ctrl(c) => match c {
+            'e' => Sc(Scroll::LineDown),
+            'y' => Sc(Scroll::LineUp),
+            'd' => Sc(Scroll::HalfDown),
+            'u' => Sc(Scroll::HalfUp),
+            'f' => Sc(Scroll::PageDown),
+            'b' => Sc(Scroll::PageUp),
+            'o' => Cmd(Command::JumpOlder { count }),
+            // Most terminals send Ctrl-i as Tab; some report it as is.
+            'i' => Cmd(Command::JumpNewer { count }),
+            _ => return None,
+        },
+        Key::Special(code) => match code {
+            KeyCode::Left | KeyCode::Backspace => Mv(Motion::Left),
+            KeyCode::Right => Mv(Motion::Right),
+            KeyCode::Down | KeyCode::Enter => Mv(Motion::Down),
+            KeyCode::Up => Mv(Motion::Up),
+            KeyCode::Home => Mv(Motion::LineStart),
+            KeyCode::End => Mv(Motion::LineEnd),
+            KeyCode::PageDown => Sc(Scroll::PageDown),
+            KeyCode::PageUp => Sc(Scroll::PageUp),
+            KeyCode::Tab => Cmd(Command::JumpNewer { count }),
+            KeyCode::F(1) => Cmd(Command::ToggleHelp),
+            _ => return None,
+        },
+    };
+    Some(action)
+}
+
+/// What the key after `prefix` means; `None` when it does not complete it.
+fn complete(prefix: Prefix, key: Key) -> Option<Action> {
+    use Action::{Command as Cmd, Motion as Mv, Object as Obj, Scroll as Sc};
+
+    let Key::Char(c) = key else { return None };
+    let action = match (prefix, c) {
+        (Prefix::G, 'g') => Mv(Motion::FileStart),
+        (Prefix::G, 'e') => Mv(Motion::WordEndBack { big: false }),
+        (Prefix::G, 'E') => Mv(Motion::WordEndBack { big: true }),
+        (Prefix::G, 'j') => Mv(Motion::Down),
+        (Prefix::G, 'k') => Mv(Motion::Up),
+        (Prefix::Z, 'z') => Sc(Scroll::CursorCenter),
+        (Prefix::Z, 't') => Sc(Scroll::CursorTop),
+        (Prefix::Z, 'b') => Sc(Scroll::CursorBottom),
+        (Prefix::BigZ, 'Z' | 'Q') => Cmd(Command::Quit),
+        (Prefix::Bracket { forward: false }, '[') => Mv(Motion::SectionBack),
+        (Prefix::Bracket { forward: true }, ']') => Mv(Motion::SectionFwd),
+        (Prefix::Find(kind), c) => Mv(Motion::Find { kind, c }),
+        (Prefix::Mark, 'a'..='z') => Cmd(Command::SetMark(c)),
+        (Prefix::Quote { exact }, 'a'..='z') => Cmd(Command::JumpMark { mark: c, exact }),
+        // `''` and ``` `` ``` both mean the position before the last jump, stored as '`'.
+        (Prefix::Quote { exact }, '\'' | '`') => Cmd(Command::JumpMark { mark: '`', exact }),
+        (Prefix::Object { around }, 'w') => Obj(TextObject::Word { around, big: false }),
+        (Prefix::Object { around }, 'W') => Obj(TextObject::Word { around, big: true }),
+        (Prefix::Object { around }, 's') => Obj(TextObject::Sentence { around }),
+        (Prefix::Object { around }, 'p') => Obj(TextObject::Paragraph { around }),
+        _ => return None,
+    };
+    Some(action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vim::Motion::*;
+
+    /// A character key as a terminal reports it: upper-case letters carry Shift.
+    fn key(c: char) -> KeyEvent {
+        let mods = if c.is_ascii_uppercase() {
+            KeyModifiers::SHIFT
+        } else {
+            KeyModifiers::NONE
+        };
+        KeyEvent::new(KeyCode::Char(c), mods)
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    fn special(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn esc() -> KeyEvent {
+        special(KeyCode::Esc)
+    }
+
+    fn feed_str(p: &mut VimParser, s: &str, visual: bool) -> Vec<Feed> {
+        s.chars().map(|c| p.feed(key(c), visual)).collect()
+    }
+
+    /// Last feed of `s` typed into a fresh parser in normal mode.
+    fn last(s: &str) -> Feed {
+        let mut p = VimParser::default();
+        feed_str(&mut p, s, false).pop().expect("non-empty input")
+    }
+
+    /// Last feed of `s` typed into a fresh parser in visual mode.
+    fn last_v(s: &str) -> Feed {
+        let mut p = VimParser::default();
+        feed_str(&mut p, s, true).pop().expect("non-empty input")
+    }
+
+    /// Feed of `prefix` then `k` in normal mode.
+    fn after(prefix: &str, k: KeyEvent) -> Feed {
+        let mut p = VimParser::default();
+        feed_str(&mut p, prefix, false);
+        p.feed(k, false)
+    }
+
+    fn last_key(k: KeyEvent) -> Feed {
+        after("", k)
+    }
+
+    fn cmd(c: Command) -> Feed {
+        Feed::Command(c)
+    }
+
+    fn mv(motion: Motion, count: Option<usize>) -> Feed {
+        cmd(Command::Move { motion, count })
+    }
+
+    fn sc(scroll: Scroll, count: Option<usize>) -> Feed {
+        cmd(Command::Scroll { scroll, count })
+    }
+
+    fn yank(target: YankTarget, count: Option<usize>) -> Feed {
+        cmd(Command::Yank { target, count })
+    }
+
+    fn pending(s: &str) -> Feed {
+        Feed::Pending(s.into())
+    }
+
+    #[test]
+    fn count_and_motion() {
+        assert_eq!(last("3w"), mv(WordFwd { big: false }, Some(3)));
+        assert_eq!(last("w"), mv(WordFwd { big: false }, None));
+    }
+
+    #[test]
+    fn zero_is_line_start_unless_counting() {
+        assert_eq!(last("0"), mv(LineStart, None));
+        assert_eq!(last("10j"), mv(Down, Some(10)));
+        assert_eq!(last("100j"), mv(Down, Some(100)));
+    }
+
+    #[test]
+    fn gg_and_counted_g() {
+        assert_eq!(last("gg"), mv(FileStart, None));
+        assert_eq!(last("5gg"), mv(FileStart, Some(5)));
+        assert_eq!(last("G"), mv(FileEnd, None));
+        assert_eq!(last("42G"), mv(FileEnd, Some(42)));
+    }
+
+    #[test]
+    fn pending_shows_keys() {
+        let mut p = VimParser::default();
+        assert_eq!(p.feed(key('2'), false), pending("2"));
+        assert_eq!(p.feed(key('g'), false), pending("2g"));
+        for s in [
+            "10", "y", "y2", "2y3", "yi", "ya", "yg", "yf", "y]", "m", "'", "`", "f", "T", "]",
+            "[", "z", "Z", "3f",
+        ] {
+            assert_eq!(last(s), pending(s), "{s}");
+        }
+        assert_eq!(last_v("i"), pending("i"));
+        assert_eq!(last_v("a"), pending("a"));
+    }
+
+    #[test]
+    fn each_key_of_a_sequence_reports() {
+        let mut p = VimParser::default();
+        assert_eq!(
+            feed_str(&mut p, "2y3w", false),
+            vec![
+                pending("2"),
+                pending("2y"),
+                pending("2y3"),
+                yank(YankTarget::Motion(WordFwd { big: false }), Some(6)),
+            ]
+        );
+        assert!(p.is_idle());
+    }
+
+    #[test]
+    fn character_and_line_motions() {
+        assert_eq!(last("h"), mv(Left, None));
+        assert_eq!(last("l"), mv(Right, None));
+        assert_eq!(last("j"), mv(Down, None));
+        assert_eq!(last("k"), mv(Up, None));
+        assert_eq!(last("^"), mv(FirstNonBlank, None));
+        assert_eq!(last("$"), mv(LineEnd, None));
+        assert_eq!(last("gj"), mv(Down, None));
+        assert_eq!(last("2gk"), mv(Up, Some(2)));
+    }
+
+    #[test]
+    fn special_keys() {
+        assert_eq!(last_key(special(KeyCode::Left)), mv(Left, None));
+        assert_eq!(last_key(special(KeyCode::Backspace)), mv(Left, None));
+        assert_eq!(last_key(special(KeyCode::Right)), mv(Right, None));
+        assert_eq!(last_key(special(KeyCode::Down)), mv(Down, None));
+        assert_eq!(last_key(special(KeyCode::Enter)), mv(Down, None));
+        assert_eq!(last_key(special(KeyCode::Up)), mv(Up, None));
+        assert_eq!(last_key(special(KeyCode::Home)), mv(LineStart, None));
+        assert_eq!(last_key(special(KeyCode::End)), mv(LineEnd, None));
+        assert_eq!(last_key(special(KeyCode::F(1))), cmd(Command::ToggleHelp));
+        assert_eq!(after("4", special(KeyCode::Down)), mv(Down, Some(4)));
+    }
+
+    #[test]
+    fn word_motions() {
+        assert_eq!(last("b"), mv(WordBack { big: false }, None));
+        assert_eq!(last("e"), mv(WordEnd { big: false }, None));
+        assert_eq!(last("W"), mv(WordFwd { big: true }, None));
+        assert_eq!(last("B"), mv(WordBack { big: true }, None));
+        assert_eq!(last("E"), mv(WordEnd { big: true }, None));
+        assert_eq!(last("ge"), mv(WordEndBack { big: false }, None));
+        assert_eq!(last("3gE"), mv(WordEndBack { big: true }, Some(3)));
+    }
+
+    #[test]
+    fn find_char() {
+        assert_eq!(
+            last("f,"),
+            mv(
+                Find {
+                    kind: FindKind::F,
+                    c: ','
+                },
+                None
+            )
+        );
+        assert_eq!(
+            last("F("),
+            mv(
+                Find {
+                    kind: FindKind::BackF,
+                    c: '('
+                },
+                None
+            )
+        );
+        assert_eq!(
+            last("2t."),
+            mv(
+                Find {
+                    kind: FindKind::T,
+                    c: '.'
+                },
+                Some(2)
+            )
+        );
+        assert_eq!(
+            last("TA"),
+            mv(
+                Find {
+                    kind: FindKind::BackT,
+                    c: 'A'
+                },
+                None
+            )
+        );
+        // A digit after `f` is the character, not a count.
+        assert_eq!(
+            last("f2"),
+            mv(
+                Find {
+                    kind: FindKind::F,
+                    c: '2'
+                },
+                None
+            )
+        );
+        assert_eq!(last(";"), mv(RepeatFind { reverse: false }, None));
+        assert_eq!(last("3,"), mv(RepeatFind { reverse: true }, Some(3)));
+        assert_eq!(after("f", special(KeyCode::Enter)), Feed::Ignored);
+    }
+
+    #[test]
+    fn sentences_paragraphs_window() {
+        assert_eq!(last("("), mv(SentenceBack, None));
+        assert_eq!(last(")"), mv(SentenceFwd, None));
+        assert_eq!(last("{"), mv(ParaBack, None));
+        assert_eq!(last("3}"), mv(ParaFwd, Some(3)));
+        assert_eq!(last("H"), mv(WindowTop, None));
+        assert_eq!(last("M"), mv(WindowMiddle, None));
+        assert_eq!(last("L"), mv(WindowBottom, None));
+    }
+
+    #[test]
+    fn brackets() {
+        assert_eq!(last("]]"), mv(SectionFwd, None));
+        assert_eq!(last("[["), mv(SectionBack, None));
+        assert_eq!(last("2]]"), mv(SectionFwd, Some(2)));
+        assert_eq!(last("[]"), Feed::Ignored);
+        assert_eq!(last("]["), Feed::Ignored);
+    }
+
+    #[test]
+    fn percent_needs_a_count() {
+        assert_eq!(last("%"), Feed::Ignored);
+        assert_eq!(last("50%"), mv(Percent, Some(50)));
+        assert_eq!(last("y%"), Feed::Ignored);
+        assert_eq!(last("y50%"), yank(YankTarget::Motion(Percent), Some(50)));
+    }
+
+    #[test]
+    fn yank_forms() {
+        assert_eq!(last("yy"), yank(YankTarget::Line, None));
+        assert_eq!(last("3yy"), yank(YankTarget::Line, Some(3)));
+        assert_eq!(
+            last("y2w"),
+            yank(YankTarget::Motion(WordFwd { big: false }), Some(2))
+        );
+        assert_eq!(
+            last("2yw"),
+            yank(YankTarget::Motion(WordFwd { big: false }), Some(2))
+        );
+        assert_eq!(
+            last("2y3w"),
+            yank(YankTarget::Motion(WordFwd { big: false }), Some(6))
+        );
+        assert_eq!(last("y0"), yank(YankTarget::Motion(LineStart), None));
+        assert_eq!(last("yj"), yank(YankTarget::Motion(Down), None));
+        assert_eq!(
+            after("y", special(KeyCode::End)),
+            yank(YankTarget::Motion(LineEnd), None)
+        );
+    }
+
+    #[test]
+    fn yank_text_objects() {
+        assert_eq!(
+            last("yip"),
+            yank(
+                YankTarget::Object(TextObject::Paragraph { around: false }),
+                None
+            )
+        );
+        assert_eq!(
+            last("yap"),
+            yank(
+                YankTarget::Object(TextObject::Paragraph { around: true }),
+                None
+            )
+        );
+        assert_eq!(
+            last("yiw"),
+            yank(
+                YankTarget::Object(TextObject::Word {
+                    around: false,
+                    big: false
+                }),
+                None
+            )
+        );
+        assert_eq!(
+            last("yaW"),
+            yank(
+                YankTarget::Object(TextObject::Word {
+                    around: true,
+                    big: true
+                }),
+                None
+            )
+        );
+        assert_eq!(
+            last("2yis"),
+            yank(
+                YankTarget::Object(TextObject::Sentence { around: false }),
+                Some(2)
+            )
+        );
+        assert_eq!(last("yix"), Feed::Ignored);
+    }
+
+    #[test]
+    fn yank_over_multi_key_motions() {
+        assert_eq!(
+            last("yf,"),
+            yank(
+                YankTarget::Motion(Find {
+                    kind: FindKind::F,
+                    c: ','
+                }),
+                None
+            )
+        );
+        assert_eq!(
+            last("yt."),
+            yank(
+                YankTarget::Motion(Find {
+                    kind: FindKind::T,
+                    c: '.'
+                }),
+                None
+            )
+        );
+        assert_eq!(last("ygg"), yank(YankTarget::Motion(FileStart), None));
+        assert_eq!(last("yG"), yank(YankTarget::Motion(FileEnd), None));
+        assert_eq!(last("y]]"), yank(YankTarget::Motion(SectionFwd), None));
+        assert_eq!(
+            last("y2ge"),
+            yank(YankTarget::Motion(WordEndBack { big: false }), Some(2))
+        );
+    }
+
+    #[test]
+    fn yank_rejects_what_is_not_a_target() {
+        for s in [
+            "yd", "yu", "y ", "yz", "yZ", "ym", "y'", "y`", "y/", "yn", "y*", "yq", "yv", "yo",
+            "yx",
+        ] {
+            assert_eq!(last(s), Feed::Ignored, "{s}");
+        }
+        assert_eq!(after("y", ctrl('d')), Feed::Ignored);
+        assert_eq!(after("y", special(KeyCode::PageDown)), Feed::Ignored);
+        assert_eq!(after("y", special(KeyCode::Tab)), Feed::Ignored);
+    }
+
+    #[test]
+    fn visual_keys() {
+        assert_eq!(last_v("y"), yank(YankTarget::Selection, None));
+        assert_eq!(last_v("3y"), yank(YankTarget::Selection, None));
+        assert_eq!(last_v("o"), cmd(Command::SwapVisualEnds));
+        assert_eq!(
+            last_v("ip"),
+            cmd(Command::SelectObject(TextObject::Paragraph {
+                around: false
+            }))
+        );
+        assert_eq!(
+            last_v("aw"),
+            cmd(Command::SelectObject(TextObject::Word {
+                around: true,
+                big: false
+            }))
+        );
+        assert_eq!(
+            last_v("iW"),
+            cmd(Command::SelectObject(TextObject::Word {
+                around: false,
+                big: true
+            }))
+        );
+        assert_eq!(
+            last_v("as"),
+            cmd(Command::SelectObject(TextObject::Sentence { around: true }))
+        );
+        assert_eq!(last_v("ix"), Feed::Ignored);
+        assert_eq!(last_v("v"), cmd(Command::Visual(VisualKind::Char)));
+        assert_eq!(last_v("V"), cmd(Command::Visual(VisualKind::Line)));
+        assert_eq!(last_v("3j"), mv(Down, Some(3)));
+        assert_eq!(last_v("gg"), mv(FileStart, None));
+        assert_eq!(last_v("d"), sc(Scroll::HalfDown, None));
+        assert_eq!(VimParser::default().feed(esc(), true), cmd(Command::Escape));
+        assert_eq!(last("o"), cmd(Command::ToggleOutline));
+        assert_eq!(last("v"), cmd(Command::Visual(VisualKind::Char)));
+        assert_eq!(last("V"), cmd(Command::Visual(VisualKind::Line)));
+        // `i` and `a` mean nothing in normal mode without `y`.
+        assert_eq!(last("i"), Feed::Ignored);
+        assert_eq!(last("a"), Feed::Ignored);
+    }
+
+    #[test]
+    fn marks_and_jumps() {
+        assert_eq!(last("ma"), cmd(Command::SetMark('a')));
+        assert_eq!(last("mA"), Feed::Ignored);
+        assert_eq!(last("m1"), Feed::Ignored);
+        assert_eq!(
+            last("'a"),
+            cmd(Command::JumpMark {
+                mark: 'a',
+                exact: false
+            })
+        );
+        assert_eq!(
+            last("`z"),
+            cmd(Command::JumpMark {
+                mark: 'z',
+                exact: true
+            })
+        );
+        assert_eq!(last("'1"), Feed::Ignored);
+        assert_eq!(last_key(ctrl('o')), cmd(Command::JumpOlder { count: None }));
+        assert_eq!(
+            after("3", ctrl('o')),
+            cmd(Command::JumpOlder { count: Some(3) })
+        );
+    }
+
+    #[test]
+    fn previous_position_mark_is_normalised() {
+        let prev = |exact| cmd(Command::JumpMark { mark: '`', exact });
+        assert_eq!(last("``"), prev(true));
+        assert_eq!(last("''"), prev(false));
+        assert_eq!(last("`'"), prev(true));
+        assert_eq!(last("'`"), prev(false));
+    }
+
+    #[test]
+    fn jump_newer_from_tab_and_ctrl_i() {
+        assert_eq!(
+            last_key(special(KeyCode::Tab)),
+            cmd(Command::JumpNewer { count: None })
+        );
+        assert_eq!(last_key(ctrl('i')), cmd(Command::JumpNewer { count: None }));
+        assert_eq!(
+            after("2", special(KeyCode::Tab)),
+            cmd(Command::JumpNewer { count: Some(2) })
+        );
+    }
+
+    #[test]
+    fn scrolls() {
+        assert_eq!(last("d"), sc(Scroll::HalfDown, None));
+        assert_eq!(last("3d"), sc(Scroll::HalfDown, Some(3)));
+        assert_eq!(last("u"), sc(Scroll::HalfUp, None));
+        assert_eq!(last(" "), sc(Scroll::PageDown, None));
+        assert_eq!(last("zz"), sc(Scroll::CursorCenter, None));
+        assert_eq!(last("zt"), sc(Scroll::CursorTop, None));
+        assert_eq!(last("zb"), sc(Scroll::CursorBottom, None));
+        assert_eq!(last_key(ctrl('e')), sc(Scroll::LineDown, None));
+        assert_eq!(after("5", ctrl('e')), sc(Scroll::LineDown, Some(5)));
+        assert_eq!(last_key(ctrl('y')), sc(Scroll::LineUp, None));
+        assert_eq!(last_key(ctrl('d')), sc(Scroll::HalfDown, None));
+        assert_eq!(last_key(ctrl('u')), sc(Scroll::HalfUp, None));
+        assert_eq!(last_key(ctrl('f')), sc(Scroll::PageDown, None));
+        assert_eq!(last_key(ctrl('b')), sc(Scroll::PageUp, None));
+        assert_eq!(
+            last_key(special(KeyCode::PageDown)),
+            sc(Scroll::PageDown, None)
+        );
+        assert_eq!(last_key(special(KeyCode::PageUp)), sc(Scroll::PageUp, None));
+    }
+
+    #[test]
+    fn search_keys() {
+        assert_eq!(last("/"), cmd(Command::StartSearch { forward: true }));
+        assert_eq!(last("?"), cmd(Command::StartSearch { forward: false }));
+        assert_eq!(
+            last("n"),
+            cmd(Command::SearchNext {
+                reverse: false,
+                count: None
+            })
+        );
+        assert_eq!(
+            last("2N"),
+            cmd(Command::SearchNext {
+                reverse: true,
+                count: Some(2)
+            })
+        );
+        assert_eq!(
+            last("*"),
+            cmd(Command::SearchWord {
+                forward: true,
+                count: None
+            })
+        );
+        assert_eq!(
+            last("3#"),
+            cmd(Command::SearchWord {
+                forward: false,
+                count: Some(3)
+            })
+        );
+    }
+
+    #[test]
+    fn quit_keys() {
+        assert_eq!(last("q"), cmd(Command::Quit));
+        assert_eq!(last("ZZ"), cmd(Command::Quit));
+        assert_eq!(last("ZQ"), cmd(Command::Quit));
+        assert_eq!(last("Zq"), Feed::Ignored);
+    }
+
+    #[test]
+    fn unknown_sequence_is_ignored_and_resets() {
+        let mut p = VimParser::default();
+        assert_eq!(feed_str(&mut p, "5gx", false).pop(), Some(Feed::Ignored));
+        assert!(p.is_idle());
+        assert_eq!(p.feed(key('j'), false), mv(Down, None));
+        // The key that breaks a sequence is not reread as a command of its own.
+        assert_eq!(last("zj"), Feed::Ignored);
+        assert_eq!(last("mG"), Feed::Ignored);
+        assert_eq!(last("g2"), Feed::Ignored);
+    }
+
+    #[test]
+    fn unbound_keys_are_ignored() {
+        assert_eq!(last("x"), Feed::Ignored);
+        assert_eq!(last("3x"), Feed::Ignored);
+        assert_eq!(last_key(ctrl('x')), Feed::Ignored);
+        assert_eq!(last_key(special(KeyCode::Insert)), Feed::Ignored);
+        assert_eq!(last_key(special(KeyCode::F(2))), Feed::Ignored);
+    }
+
+    #[test]
+    fn escape_cancels_pending() {
+        let mut p = VimParser::default();
+        p.feed(key('3'), false);
+        assert_eq!(p.feed(esc(), false), cmd(Command::Escape));
+        assert!(p.is_idle());
+        assert_eq!(p.feed(key('j'), false), mv(Down, None));
+        assert_eq!(last_key(esc()), cmd(Command::Escape));
+        assert_eq!(last_key(ctrl('c')), cmd(Command::Escape));
+        assert_eq!(after("yi", esc()), cmd(Command::Escape));
+        assert_eq!(after("f", esc()), cmd(Command::Escape));
+        assert_eq!(after("2y", ctrl('c')), cmd(Command::Escape));
+    }
+
+    #[test]
+    fn shift_is_dropped_from_characters() {
+        let shifted_g = KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT);
+        assert_eq!(last_key(shifted_g), mv(FileEnd, None));
+        let plain_g = KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE);
+        assert_eq!(last_key(plain_g), mv(FileEnd, None));
+        let shifted_dollar = KeyEvent::new(KeyCode::Char('$'), KeyModifiers::SHIFT);
+        assert_eq!(last_key(shifted_dollar), mv(LineEnd, None));
+        let ctrl_shift_d = KeyEvent::new(
+            KeyCode::Char('d'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        assert_eq!(last_key(ctrl_shift_d), sc(Scroll::HalfDown, None));
+        // Shift is kept on non-character keys, which are only bound bare.
+        let shift_down = KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT);
+        assert_eq!(last_key(shift_down), Feed::Ignored);
+    }
+
+    #[test]
+    fn other_modifiers_are_ignored_and_reset() {
+        let alt_j = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT);
+        assert_eq!(last_key(alt_j), Feed::Ignored);
+        let mut p = VimParser::default();
+        p.feed(key('2'), false);
+        assert_eq!(p.feed(alt_j, false), Feed::Ignored);
+        assert!(p.is_idle());
+        assert_eq!(p.feed(key('j'), false), mv(Down, None));
+        let ctrl_down = KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL);
+        assert_eq!(last_key(ctrl_down), Feed::Ignored);
+    }
+
+    #[test]
+    fn is_idle_and_reset() {
+        let mut p = VimParser::default();
+        assert!(p.is_idle());
+        for s in ["2", "y", "2y", "g", "f", "m", "'"] {
+            feed_str(&mut p, s, false);
+            assert!(!p.is_idle(), "{s}");
+            p.reset();
+            assert!(p.is_idle(), "{s}");
+        }
+        feed_str(&mut p, "5y", false);
+        p.reset();
+        assert_eq!(p.feed(key('j'), false), mv(Down, None));
+    }
+
+    #[test]
+    fn huge_counts_saturate() {
+        assert_eq!(last("99999999999999999999999j"), mv(Down, Some(usize::MAX)));
+        assert_eq!(
+            last("9999999999y9999999999j"),
+            yank(YankTarget::Motion(Down), Some(usize::MAX))
+        );
+    }
 }
