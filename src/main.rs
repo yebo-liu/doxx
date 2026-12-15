@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use doxx::{ColorDepth, ExportFormat};
 
+use document::view::{view, with_notes, ViewMode};
+
 mod ansi;
 mod color;
 mod config;
@@ -203,23 +205,36 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // Readers get the final text (tracked deletions dropped) with the notes
+    // as sections; JSON keeps everything the model holds, and markdown writes
+    // notes as its own footnotes.
     if let Some(export_format) = &cli.export {
         match export_format {
             ExportFormat::Ansi => {
                 export::export_to_ansi_with_cli_options(
-                    &document,
+                    &with_notes(view(&document, ViewMode::Final)),
                     cli.terminal_width,
                     &cli.color_depth,
                 )?;
             }
-            _ => {
+            ExportFormat::Json => {
                 export::export_document(&document, export_format)?;
+            }
+            ExportFormat::Markdown => {
+                export::export_document(&view(&document, ViewMode::Final), export_format)?;
+            }
+            ExportFormat::Text | ExportFormat::Csv => {
+                export::export_document(
+                    &with_notes(view(&document, ViewMode::Final)),
+                    export_format,
+                )?;
             }
         }
         return Ok(());
     }
 
     // Start terminal UI; the figures extracted for it are only needed while it runs
+    let document = with_notes(view(&document, ViewMode::Final));
     let result = ui::run_viewer(document, &cli, &cfg).await;
     image_extractor::remove_run_dir();
     result?;

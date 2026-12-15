@@ -49,24 +49,7 @@ pub fn format_as_markdown(document: &Document) -> String {
                 markdown.push_str(&format!("{prefix} {heading_text}\n\n"));
             }
             DocumentElement::Paragraph { runs } => {
-                let mut paragraph_text = String::new();
-
-                for run in runs {
-                    let mut formatted_text = run.text.clone();
-
-                    if run.formatting.bold {
-                        formatted_text = format!("**{formatted_text}**");
-                    }
-                    if run.formatting.italic {
-                        formatted_text = format!("*{formatted_text}*");
-                    }
-                    if run.formatting.strikethrough {
-                        formatted_text = format!("~~{formatted_text}~~");
-                    }
-
-                    paragraph_text.push_str(&formatted_text);
-                }
-
+                let paragraph_text = runs_to_markdown(runs, &document.notes);
                 markdown.push_str(&format!("{paragraph_text}\n\n"));
             }
             DocumentElement::List { items, ordered } => {
@@ -78,21 +61,7 @@ pub fn format_as_markdown(document: &Document) -> String {
                         "- ".to_string()
                     };
 
-                    let mut item_text = String::new();
-                    for run in &item.runs {
-                        let mut formatted_text = run.text.clone();
-                        if run.formatting.bold {
-                            formatted_text = format!("**{formatted_text}**");
-                        }
-                        if run.formatting.italic {
-                            formatted_text = format!("*{formatted_text}*");
-                        }
-                        if run.formatting.strikethrough {
-                            formatted_text = format!("~~{formatted_text}~~");
-                        }
-                        item_text.push_str(&formatted_text);
-                    }
-
+                    let item_text = runs_to_markdown(&item.runs, &document.notes);
                     markdown.push_str(&format!("{indent}{bullet}{item_text}\n"));
                 }
                 markdown.push('\n');
@@ -171,7 +140,95 @@ pub fn format_as_markdown(document: &Document) -> String {
         }
     }
 
+    markdown.push_str(&note_definitions(&document.notes));
+
     markdown
+}
+
+/// A run's text with its markdown emphasis (none for whitespace, which
+/// markdown cannot emphasise).
+fn emphasize(run: &FormattedRun) -> String {
+    let mut formatted_text = run.text.clone();
+    if formatted_text.trim().is_empty() {
+        return formatted_text;
+    }
+    if run.formatting.bold {
+        formatted_text = format!("**{formatted_text}**");
+    }
+    if run.formatting.italic {
+        formatted_text = format!("*{formatted_text}*");
+    }
+    if run.formatting.strikethrough {
+        formatted_text = format!("~~{formatted_text}~~");
+    }
+    formatted_text
+}
+
+/// Runs as markdown: emphasis, `[text](url)` for linked runs (adjacent runs
+/// with the same link share one link), and `[^n]` (footnote) or `[^en]`
+/// (endnote) for note references.
+fn runs_to_markdown(runs: &[FormattedRun], notes: &[Note]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < runs.len() {
+        let run = &runs[i];
+        if let Some(note) = run.meta.note.and_then(|index| notes.get(index)) {
+            out.push_str(&format!("[^{}]", note_label(note)));
+            i += 1;
+        } else if let Some(link) = &run.meta.link {
+            let mut text = String::new();
+            while i < runs.len()
+                && runs[i].meta.note.is_none()
+                && runs[i].meta.link.as_ref() == Some(link)
+            {
+                text.push_str(&emphasize(&runs[i]));
+                i += 1;
+            }
+            out.push_str(&markdown_link(&text, link));
+        } else {
+            out.push_str(&emphasize(run));
+            i += 1;
+        }
+    }
+    out
+}
+
+fn markdown_link(text: &str, url: &str) -> String {
+    if url.contains([' ', '(', ')', '<', '>']) {
+        format!("[{text}](<{url}>)")
+    } else {
+        format!("[{text}]({url})")
+    }
+}
+
+/// The label of a note's markdown footnote: "3" for footnote 3, "e3" for
+/// endnote 3.
+fn note_label(note: &Note) -> String {
+    match note.kind {
+        NoteKind::Footnote => note.number.to_string(),
+        NoteKind::Endnote => format!("e{}", note.number),
+    }
+}
+
+/// Markdown footnote definitions for the notes, footnotes first, each in
+/// number order. A note's further paragraphs are indented four spaces.
+fn note_definitions(notes: &[Note]) -> String {
+    let mut sorted: Vec<&Note> = notes.iter().collect();
+    sorted.sort_by_key(|note| (note.kind == NoteKind::Endnote, note.number));
+    let mut out = String::new();
+    for note in sorted {
+        let mut paragraphs = note
+            .text
+            .split('\n')
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let first = paragraphs.next().unwrap_or("");
+        out.push_str(&format!("[^{}]: {first}\n", note_label(note)));
+        for paragraph in paragraphs {
+            out.push_str(&format!("\n    {paragraph}\n"));
+        }
+    }
+    out
 }
 
 pub fn export_to_markdown(document: &Document) -> Result<()> {
@@ -499,105 +556,6 @@ pub fn export_to_json(document: &Document) -> Result<()> {
     let json_output = serde_json::to_string_pretty(document)?;
     println!("{json_output}");
     Ok(())
-}
-
-#[allow(dead_code)]
-pub fn extract_citations(document: &Document) -> Result<Vec<Citation>> {
-    let mut citations = Vec::new();
-
-    // Simple citation extraction - look for common citation patterns
-    for (index, element) in document.elements.iter().enumerate() {
-        let text = match element {
-            DocumentElement::Heading { text, .. } => text,
-            DocumentElement::Paragraph { runs } => {
-                &runs.iter().map(|run| run.text.as_str()).collect::<String>()
-            }
-            _ => continue,
-        };
-
-        // Look for citation patterns like (Author, Year) or [1]
-        let citation_patterns = [
-            r"\([A-Z][a-z]+,\s*\d{4}\)",             // (Author, 2024)
-            r"\[[0-9]+\]",                           // [1]
-            r"\([A-Z][a-z]+\s+et\s+al\.,\s*\d{4}\)", // (Author et al., 2024)
-        ];
-
-        for pattern in &citation_patterns {
-            if let Ok(regex) = regex::Regex::new(pattern) {
-                for mat in regex.find_iter(text) {
-                    citations.push(Citation {
-                        text: mat.as_str().to_string(),
-                        element_index: index,
-                        citation_type: CitationType::InText,
-                    });
-                }
-            }
-        }
-    }
-
-    Ok(citations)
-}
-
-#[allow(dead_code)]
-pub fn extract_bibliography(document: &Document) -> Result<Vec<Citation>> {
-    let mut bibliography = Vec::new();
-
-    // Look for bibliography or references section
-    for (index, element) in document.elements.iter().enumerate() {
-        if let DocumentElement::Heading { text, .. } = element {
-            if text.to_lowercase().contains("reference")
-                || text.to_lowercase().contains("bibliography")
-                || text.to_lowercase().contains("works cited")
-            {
-                // Process following elements as bibliography entries
-                for (bib_index, bib_element) in document.elements[index + 1..].iter().enumerate() {
-                    match bib_element {
-                        DocumentElement::Paragraph { runs } => {
-                            let text: String = runs.iter().map(|run| run.text.as_str()).collect();
-                            if !text.trim().is_empty() {
-                                bibliography.push(Citation {
-                                    text: text.clone(),
-                                    element_index: index + bib_index + 1,
-                                    citation_type: CitationType::Bibliography,
-                                });
-                            }
-                        }
-                        DocumentElement::List { items, .. } => {
-                            for item in items {
-                                let text: String =
-                                    item.runs.iter().map(|run| run.text.as_str()).collect();
-                                bibliography.push(Citation {
-                                    text,
-                                    element_index: index + bib_index + 1,
-                                    citation_type: CitationType::Bibliography,
-                                });
-                            }
-                        }
-                        DocumentElement::Heading { .. } => break, // Next section
-                        _ => {}
-                    }
-                }
-                break;
-            }
-        }
-    }
-
-    Ok(bibliography)
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Clone)]
-pub struct Citation {
-    pub text: String,
-    pub element_index: usize,
-    pub citation_type: CitationType,
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Clone)]
-pub enum CitationType {
-    InText,
-    Bibliography,
 }
 
 fn escape_csv_field(field: &str) -> String {
