@@ -349,6 +349,7 @@ impl ReaderState {
             Command::CopyDocument => return Outcome::CopyDocument,
             Command::CommandLine => return Outcome::CommandLine,
             Command::CycleReview
+            | Command::References
             | Command::ToggleSidebar
             | Command::Popup
             | Command::OpenLink
@@ -480,6 +481,7 @@ impl ReaderState {
             | Command::CopyDocument
             | Command::CommandLine
             | Command::CycleReview
+            | Command::References
             | Command::ToggleSidebar
             | Command::Popup
             | Command::OpenLink

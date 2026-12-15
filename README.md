@@ -18,11 +18,11 @@ This is a fork of [bgreenwell/doxx](https://github.com/bgreenwell/doxx), the ter
 | | |
 |---|---|
 | **A reader that moves like Vim** | A cursor, motions with counts (`w` `}` `5j` `50%`), search, marks, a jump list (`Ctrl-o`), visual selection and yank, text objects (`yap`), folds (`zc` `zM` `zR`), jump labels (`s`, `S`), a `:` command line and a which-key panel. The reading position is remembered per document. |
-| **A `Space` menu** | Press `Space` and a panel lists what follows, as in LazyVim: `Space Space` headings, `Space /` grep, `Space s f` figures, `Space z` citations and Zotero, `Space r` review, `Space u` toggles. |
-| **Lists you can type into** | Headings, figures, tables, equations, citations, comments, notes, links, marks and grep results open in a list along the bottom of the screen, like Telescope. Typing filters, the document previews the entry, `Enter` goes there and `Esc` takes you back. |
+| **A `Space` menu with LazyVim's keys** | Press `Space` and a panel lists what follows. Where LazyVim has a key for the same job, doxx uses it: `Space e` and `Space c s` the outline, `Space x x` the review list, `Space s s` headings, `Space /` grep, `Space s w` the word under the cursor, `Space s R` the last list again, `Space u w` text width, `Space f o` open in Word, `gr` references. |
+| **Lists you can type into** | Headings, figures, tables, equations, citations, comments, notes, links, marks, jumps and grep results open in a list along the bottom of the screen, like LazyVim's pickers. Typing filters, the document previews the entry, `Enter` goes there; `Esc` stops typing so `j`/`k` move, and a second `Esc` takes you back. |
 | **Figures, tables and equations as places** | `]f` `[f`, `]t` `[t`, `]e` `[e` move between them. In a manuscript whose figures sit in separate files, `]f` stops at the captions instead. |
-| **Review** | Tracked changes in Markup, Final or Original (`gr`), comments with replies, footnotes and endnotes, and a sidebar that follows the cursor (`R`). `]c` `]a` `]n` move between changes, comments and notes; `K` shows who changed what and when. |
-| **Citations that resolve** | EndNote, Zotero and Mendeley citations are read from the document. `K` lists the full references, `gd` jumps to the entry in the reference list, `gx` opens the DOI, and `gz` shows the work in your Zotero library. |
+| **Review** | Tracked changes in Markup, Final or Original (`Space r r`), comments with replies, footnotes and endnotes, and a sidebar that follows the cursor (`R`). `]c` `]a` `]n` move between changes, comments and notes; `K` shows who changed what and when. |
+| **Citations that resolve** | EndNote, Zotero and Mendeley citations are read from the document. `K` lists the full references, `gd` jumps to the entry in the reference list, `gr` lists everywhere the work is cited, `gx` opens the DOI, and `gz` shows the work in your Zotero library. |
 | **Citations typed as text** | In a manuscript whose citation fields were flattened to text, `(Smith et al., 2020)` is still linked to its reference-list entry, and a work missing from the list is flagged (`Space z m` lists them all). |
 | **Manuscripts as they are** | Headings in custom styles based on Word's Heading styles, figure captions listed at the end, captions with or without a full stop, tables split across pages, and old `.doc` files. |
 
@@ -105,8 +105,9 @@ doxx manuscript.docx           # add --color for coloured markup, citations and 
 | `Space` | The leader menu. Wait a moment and it lists every command. |
 | `Space Space` | Pick a heading by typing part of it. |
 | `]r`, then `K` | Next citation, and its full references. `gd` jumps to the reference list, `Ctrl-o` comes back. |
-| `]c`, `]a` | Next tracked change, next comment. `R` opens the sidebar of all of them. |
-| `gr` | Markup → Final → Original. |
+| `]c`, `]a` | Next tracked change, next comment. `R` or `Space x x` opens the sidebar of all of them. |
+| `gr` | On a citation or a reference-list entry: every place the work is cited. |
+| `Space r r` | Markup → Final → Original. |
 | `]f`, `Space s f` | Next figure; all figures in a list. |
 | `zM`, `zo` | Fold every section to its heading; open the one under the cursor. |
 | `/word`, `n` | Search, next match. `Space /` lists every match. |
@@ -158,24 +159,47 @@ Yanked text goes to the system clipboard, or through the terminal (OSC 52) over 
 
 | Keys | Action |
 |------|--------|
-| `Space Space` | Find a heading |
-| `Space /` | Grep the text: the list shows matching paragraphs with the matches highlighted; `Enter` goes to the match (`/` is still plain search) |
+| `Space Space`, `Space s s` | Find a heading |
+| `Space /`, `Space s g`, `Space s b` | Grep the text: the list shows matching paragraphs with the matches highlighted; `Enter` goes to the match (`/` is still plain search) |
+| `Space e`, `Space c s`, `Space o` | Outline |
+| `Space x x` | Review sidebar (as Trouble's list) |
 | `Space :`, `Space ?` | Command line, cheat sheet |
-| `Space e`, `Space o` | Review sidebar, outline |
-| `Space s` + key | Lists: `s` headings, `f` figures, `t` tables, `e` equations, `c` citations, `a` comments, `n` notes, `l` links, `g` grep, `m` marks, `w` search for the word under the cursor, `k` keys |
-| `Space z` + key | Citations and Zotero: `z` show the cited work in Zotero (`gz`), `o` open the DOI or link (`gx`), `d` reference-list entry (`gd`), `k` full references (`K`), `y` copy the references, `c` all citations, `m` citations missing from the reference list |
+| `Space s` + key | Lists: `s` headings, `f` figures, `t` tables, `e` equations, `c` citations, `a` comments, `n` notes, `l` links, `g` or `b` grep, `w` grep the word under the cursor, `m` marks, `j` jumps, `R` the last list again, `k` or `h` keys |
+| `Space z` + key | Citations and Zotero: `z` show the cited work in Zotero (`gz`), `o` open the DOI or link (`gx`), `d` reference-list entry (`gd`), `r` everywhere the work is cited (`gr`), `k` full references (`K`), `y` copy the references, `c` all citations, `m` citations missing from the reference list |
 | `Space r` + key | Review: `r` cycle Markup, Final, Original; `m` `f` `o` choose one; `s` sidebar; `c` `a` `n` sidebar on changes, comments, notes |
-| `Space u` + key | Toggles: `w` text width (full or capped), `i` pictures, `c` colour, `h` search highlights, `s` smooth scrolling, `k` which-key panel |
+| `Space f` + key | File: `o` open the document in Word (the system's app for it), `s` save a copy: fills in `:w <name>.md`; change the extension to `.txt`, `.json`, `.csv` or `.ansi` for other formats |
+| `Space u` + key | Toggles: `w` or `z` text width (full or capped), `c` colour, `i` pictures, `h` search highlights, `r` clear them, `S` smooth scrolling, `k` which-key panel |
 | `Space y` + key | Yank: `y` line, `p` paragraph, `r` the citation's references, `d` whole document |
-| `Space w` + key | Windows: `w` other, `h` text, `l` sidebar, `p` previous |
-| `Space x` + key | Export: `m` Markdown, `t` text, `j` JSON, `c` CSV, `a` ANSI. Fills in `:w <name>.<ext>`; edit it and press `Enter` |
+| `Space w` + key | Windows: `w` other, `h` text, `l` sidebar, `p` previous, `d` close the sidebar |
 | `Space q q` | Quit |
 
-Why `Space`: chxuan's [vimplus](https://github.com/chxuan/vimplus) uses `,` as its leader; doxx follows LazyVim's conventions (`Space Space`, `Space s` to search, `Space u` for toggles, `Space q q`).
+#### If you use LazyVim
+
+The keys below do in doxx what they do in LazyVim, or the nearest thing a reader has. Keys LazyVim does not use (`Space z`, `Space r`, `Space y`, `]f`, `]t`) hold what is particular to documents.
+
+| LazyVim | In LazyVim | In doxx |
+|---------|------------|---------|
+| `Space Space`, `Space s s` | Find files, symbols | Headings |
+| `Space /`, `Space s g`, `Space s b` | Grep, buffer lines | Grep the document |
+| `Space s w`, `Space s R` | Grep word, resume | The same |
+| `Space s m`, `Space s j`, `Space s k` | Marks, jumps, keymaps | The same |
+| `Space e`, `Space c s` | Explorer, outline | Outline |
+| `Space x x` | Trouble: the list of problems | Review sidebar: comments, changes, notes |
+| `Space u w`, `Space u z` | Wrap, zen mode | Text width |
+| `Space u S`, `Space u r` | Smooth scroll, clear highlights | The same |
+| `Space w d`, `Ctrl-w c`, `Ctrl-h` `Ctrl-l` | Close a window, move between windows | Close the sidebar, move between text and sidebar |
+| `Space f o` | Open the file in its app (your config) | Open the document in Word |
+| `Space q q`, `Space ?` | Quit, keys | The same |
+| `K`, `gd`, `gr`, `gx` | Hover, definition, references, open | Details, reference-list entry, where the work is cited, open the DOI |
+| `s`, `S` | Flash jump, Flash Treesitter | Jump labels on matches, on blocks |
+| `]h` `[h`, `]c` `[c` | Next / previous hunk, diff change | Next / previous tracked change |
+| `Esc`, then `j` `k` in a picker | Leave insert mode, move | The same |
+
+Moving from `Ctrl-h` and `Ctrl-l` to another kitty window (smart-splits) happens in kitty before doxx sees the keys; `Ctrl-w h` and `Ctrl-w l` always reach doxx.
 
 ### Lists
 
-The lists (`Space Space`, `Space /`, `Space s …`, `Space z c`, `Space z m`) open along the bottom of the screen on the entry nearest the cursor.
+The lists (`Space Space`, `Space /`, `Space s …`, `Space z c`, `Space z m`, `gr`) open along the bottom of the screen on the entry nearest the cursor. As in LazyVim's pickers you start out typing; `Esc` stops typing.
 
 | Keys | Action |
 |------|--------|
@@ -184,7 +208,8 @@ The lists (`Space Space`, `Space /`, `Space s …`, `Space z c`, `Space z m`) op
 | `Up` `Down`, `Ctrl-n` `Ctrl-p`, `Ctrl-j` `Ctrl-k`, `Tab` `Shift-Tab` | Move; the document above shows the selected entry |
 | `Ctrl-d` `Ctrl-u`, `PageDown` `PageUp` | Half a page, a page |
 | `Enter` | Go there (`Ctrl-o` comes back) |
-| `Esc`, `Ctrl-c` | Close and return to where you were, with sections folded as before |
+| `Esc` | Stop typing: then `j` `k` move, `gg` `G` go to the first and last entry, `i` or `/` type again |
+| `Esc` again, `q` (not typing), `Ctrl-c` | Close and return to where you were, with sections folded as before |
 
 ### Command line
 
@@ -207,10 +232,10 @@ Documents with tracked changes open in Markup: insertions underlined, deletions 
 
 | Keys | Action |
 |------|--------|
-| `gr` | Markup (both sides) → Final → Original |
-| `]c` `[c`, `]a` `[a`, `]n` `[n` | Next / previous tracked change, comment, note reference |
+| `Space r r` | Markup (both sides) → Final → Original (`Space r m`, `f`, `o` choose one) |
+| `]c` `[c` (or `]h` `[h`), `]a` `[a`, `]n` `[n` | Next / previous tracked change, comment, note reference |
 | `K` | Details of what is under the cursor: the comment thread, the change's author and date, the note, the link |
-| `R` | Review sidebar: comments, changes, citations and notes, following the cursor. `Ctrl-w w` focuses it; then `j`/`k`, `Enter`, `h`/`l` for tabs, `K`, `Esc` |
+| `R`, `Space x x` | Review sidebar: comments, changes, citations and notes, following the cursor. `Ctrl-w w` (or `Ctrl-l`) focuses it; then `j`/`k`, `Enter`, `h`/`l` for tabs, `K`, `Esc`; `Ctrl-w c` closes it |
 
 Footnotes and endnotes appear as superscript numbers and are listed at the end of the document; `gd` on a note number jumps to the note.
 
@@ -223,6 +248,7 @@ EndNote, Zotero and Mendeley (CSL) citations are read from the document's fields
 | `]r` `[r` | Next / previous citation |
 | `K` | The full references. With several works, `j`/`k` choose one, `Enter` opens its DOI, `z` shows it in Zotero, `d` jumps to its reference-list entry, `y` copies the reference |
 | `gd` | The citation's entry in the reference list (`Ctrl-o` back) |
+| `gr` | Every place the work is cited, from a citation or from its reference-list entry (with several works, any of them) |
 | `gx` | Open the cited work's DOI or link in the browser |
 | `gz` | Show the cited work in Zotero |
 | `Space z m` | Citations whose work is missing from the reference list |

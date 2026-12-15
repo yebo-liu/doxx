@@ -19,7 +19,7 @@ const G: &[Hint] = &[
     h("E", "End of previous WORD"),
     h("j", "Down a line"),
     h("k", "Up a line"),
-    h("r", "Review: markup, final, original"),
+    h("r", "Where this work is cited"),
     h("x", "Open link or cited work"),
     h("d", "Bibliography entry or note"),
     h("z", "Cited work in Zotero"),
@@ -53,6 +53,7 @@ const BRACKET_BACK: &[Hint] = &[
     h("r", "Previous citation"),
     h("n", "Previous note"),
     h("c", "Previous change"),
+    h("h", "Previous change (hunk)"),
     h("a", "Previous comment"),
     h("u", "Previous link"),
 ];
@@ -65,30 +66,34 @@ const BRACKET_FWD: &[Hint] = &[
     h("r", "Next citation"),
     h("n", "Next note"),
     h("c", "Next change"),
+    h("h", "Next change (hunk)"),
     h("a", "Next comment"),
     h("u", "Next link"),
 ];
 
 /// The leader menu, `Space`. Groups start with `+`. `SPC` is the space bar.
+/// Keys LazyVim has mean the same here (`e`, `x x`, `c s`, `u w`, `f o`...).
 const LEADER: &[Hint] = &[
     h("SPC", "Find heading"),
     h("/", "Grep the text"),
     h(":", "Command line"),
     h("?", "All keys"),
-    h("e", "Review sidebar"),
+    h("e", "Outline (explorer)"),
     h("o", "Outline"),
     h("s", "+search lists"),
-    h("z", "+zotero & citations"),
+    h("x", "+review list (Trouble)"),
     h("r", "+review"),
+    h("z", "+zotero & citations"),
+    h("c", "+contents"),
+    h("f", "+file"),
     h("u", "+ui toggles"),
     h("y", "+yank"),
     h("w", "+windows"),
-    h("x", "+export"),
     h("q", "+quit"),
 ];
 
 const LEADER_SEARCH: &[Hint] = &[
-    h("s", "Headings"),
+    h("s", "Headings (symbols)"),
     h("f", "Figures"),
     h("t", "Tables"),
     h("e", "Equations"),
@@ -97,15 +102,20 @@ const LEADER_SEARCH: &[Hint] = &[
     h("n", "Notes"),
     h("l", "Links"),
     h("g", "Grep the text"),
+    h("b", "Grep the text"),
+    h("w", "Grep word under cursor"),
     h("m", "Marks"),
-    h("w", "Word under cursor"),
+    h("j", "Jumps"),
+    h("R", "Resume last list"),
     h("k", "Keys"),
+    h("h", "Help"),
 ];
 
 const LEADER_ZOTERO: &[Hint] = &[
     h("z", "Show cited work in Zotero"),
     h("o", "Open DOI or link"),
     h("d", "Reference-list entry"),
+    h("r", "Where this work is cited"),
     h("k", "Full references"),
     h("y", "Copy references"),
     h("c", "All citations"),
@@ -123,12 +133,23 @@ const LEADER_REVIEW: &[Hint] = &[
     h("n", "Sidebar: notes"),
 ];
 
+const LEADER_LIST: &[Hint] = &[h("x", "Review sidebar")];
+
+const LEADER_CONTENTS: &[Hint] = &[h("s", "Outline (symbols)")];
+
+const LEADER_FILE: &[Hint] = &[
+    h("o", "Open in Word (system app)"),
+    h("s", "Save as Markdown, text... (:w)"),
+];
+
 const LEADER_UI: &[Hint] = &[
     h("w", "Text width: full or capped"),
-    h("i", "Pictures"),
+    h("z", "Text width: full or capped"),
     h("c", "Colour"),
+    h("i", "Pictures"),
     h("h", "Search highlights"),
-    h("s", "Smooth scrolling"),
+    h("r", "Clear search highlights"),
+    h("S", "Smooth scrolling"),
     h("k", "Which-key popup"),
 ];
 
@@ -144,14 +165,7 @@ const LEADER_WINDOW: &[Hint] = &[
     h("h", "Text"),
     h("l", "Sidebar"),
     h("p", "Previous window"),
-];
-
-const LEADER_EXPORT: &[Hint] = &[
-    h("m", "Markdown"),
-    h("t", "Text"),
-    h("j", "JSON"),
-    h("c", "CSV"),
-    h("a", "ANSI"),
+    h("d", "Close sidebar"),
 ];
 
 const LEADER_QUIT: &[Hint] = &[h("q", "Quit")];
@@ -161,6 +175,9 @@ const WINDOW: &[Hint] = &[
     h("h", "Text"),
     h("l", "Sidebar"),
     h("p", "Previous window"),
+    h("c", "Close sidebar"),
+    h("q", "Close sidebar"),
+    h("o", "Only the text"),
 ];
 
 const MARK: &[Hint] = &[h("a-z", "Set a mark")];
@@ -234,7 +251,9 @@ pub fn hints(kind: PendingKind) -> &'static [Hint] {
             Some('u') => LEADER_UI,
             Some('y') => LEADER_YANK,
             Some('w') => LEADER_WINDOW,
-            Some('x') => LEADER_EXPORT,
+            Some('x') => LEADER_LIST,
+            Some('c') => LEADER_CONTENTS,
+            Some('f') => LEADER_FILE,
             Some('q') => LEADER_QUIT,
             Some(_) => &[],
         },
@@ -247,7 +266,7 @@ mod tests {
     use crate::vim::{Feed, VimParser};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    const KINDS: [PendingKind; 22] = [
+    const KINDS: [PendingKind; 24] = [
         PendingKind::G,
         PendingKind::Z,
         PendingKind::BigZ,
@@ -269,6 +288,8 @@ mod tests {
         PendingKind::Leader { group: Some('y') },
         PendingKind::Leader { group: Some('w') },
         PendingKind::Leader { group: Some('x') },
+        PendingKind::Leader { group: Some('c') },
+        PendingKind::Leader { group: Some('f') },
         PendingKind::Leader { group: Some('q') },
     ];
 
@@ -311,6 +332,8 @@ mod tests {
                 'y' => " y",
                 'w' => " w",
                 'x' => " x",
+                'c' => " c",
+                'f' => " f",
                 'q' => " q",
                 _ => unreachable!(),
             },

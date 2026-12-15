@@ -781,6 +781,7 @@ impl App {
             }
             Command::Window(w) => self.window(w),
             Command::GotoTarget => self.goto_target(),
+            Command::References => self.references(),
             Command::OpenInZotero => self.open_in_zotero(),
             Command::Leader(cmd) => self.leader(cmd),
             _ => {}
@@ -859,6 +860,10 @@ impl App {
     }
 
     fn window(&mut self, w: WindowCmd) {
+        if w == WindowCmd::Close {
+            self.sidebar = None;
+            return;
+        }
         let Some(s) = &mut self.sidebar else {
             if w != WindowCmd::Left {
                 self.message = Some("No sidebar (R opens it)".into());
@@ -869,6 +874,7 @@ impl App {
             WindowCmd::Next | WindowCmd::Previous => !s.focused,
             WindowCmd::Left => false,
             WindowCmd::Right => true,
+            WindowCmd::Close => unreachable!("handled above"),
         };
         if focus && !s.focused {
             s.selected = s.state.selected().unwrap_or(0);
@@ -936,8 +942,10 @@ impl App {
         };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if std::mem::take(&mut s.ctrl_w) {
-            if let KeyCode::Char('w' | 'h' | 'p') = key.code {
-                s.focused = false;
+            match key.code {
+                KeyCode::Char('w' | 'h' | 'p') => s.focused = false,
+                KeyCode::Char('c' | 'q' | 'o') => self.sidebar = None,
+                _ => {}
             }
             return false;
         }
@@ -945,6 +953,9 @@ impl App {
         let last = list.len().saturating_sub(1);
         match key.code {
             KeyCode::Char('w') if ctrl => s.ctrl_w = true,
+            // LazyVim's window keys: back to the text.
+            KeyCode::Char('h') if ctrl => s.focused = false,
+            KeyCode::Char('l') if ctrl => {}
             KeyCode::Char('j') | KeyCode::Down => s.selected = (s.selected + 1).min(last),
             KeyCode::Char('k') | KeyCode::Up => s.selected = s.selected.saturating_sub(1),
             KeyCode::Char('d') if ctrl => s.selected = (s.selected + 10).min(last),

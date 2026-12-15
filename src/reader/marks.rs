@@ -49,6 +49,11 @@ impl JumpList {
         self.idx = self.list.len();
     }
 
+    /// The places in the list, oldest first.
+    pub fn entries(&self) -> &[TextPos] {
+        &self.list
+    }
+
     /// Go `n` entries back from `current`.
     pub fn older(&mut self, current: TextPos, n: usize) -> Option<TextPos> {
         if self.idx == self.list.len() {

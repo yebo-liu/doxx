@@ -1,6 +1,7 @@
 //! The leader menu's pickers: a list along the bottom of the screen that
 //! typing filters, like Telescope's ivy layout. The document above shows
-//! the selected entry; Enter stays there, Esc goes back.
+//! the selected entry; Enter stays there. As in LazyVim's pickers, Esc
+//! stops typing (then `j`/`k` move) and a second Esc goes back.
 
 use std::collections::BTreeSet;
 
@@ -15,9 +16,9 @@ use ratatui::{
 
 use super::review::{anchor_text, reference, short_date, superscript};
 use super::App;
-use crate::document::Document;
+use crate::document::{CitedItem, Document};
 use crate::layout::{AnchorKind, BlockKind, DocLayout, Pos, TextPos};
-use crate::reader::targets;
+use crate::reader::{review as marks_of, targets};
 use crate::vim::PickKind;
 
 /// One entry.
@@ -67,9 +68,23 @@ struct Origin {
     screen: Option<(Pos, usize, (u16, u16))>,
 }
 
+/// What a picker lists, kept so that `Space s R` can list it again.
+#[derive(Debug, Clone)]
+pub enum Source {
+    Kind(PickKind),
+    /// `gr`: the citations of the works listed at these reference-list
+    /// blocks, or of these works.
+    CitedAt(Vec<usize>, Vec<CitedItem>),
+}
+
 #[derive(Debug)]
 pub struct Picker {
     pub title: &'static str,
+    pub source: Source,
+    /// False once Esc stops typing: then `j`/`k` move and `q` closes.
+    pub typing: bool,
+    /// `g` typed in normal mode, waiting for a second `g`.
+    pending_g: bool,
     pub items: Vec<PickItem>,
     pub query: String,
     /// The items that match the query, as indices into `items`.
@@ -81,6 +96,9 @@ pub struct Picker {
     pub rows: usize,
     /// Show nothing until something is typed (grep).
     needs_query: bool,
+    /// The items are in document order, so the selection can start at
+    /// the cursor (not so for marks and jumps).
+    positional: bool,
     origin: Origin,
 }
 
@@ -141,6 +159,9 @@ impl Picker {
     fn new(title: &'static str, items: Vec<PickItem>, needs_query: bool, origin: Origin) -> Self {
         let mut p = Picker {
             title,
+            source: Source::Kind(PickKind::Headings),
+            typing: true,
+            pending_g: false,
             items,
             query: String::new(),
             shown: Vec::new(),
@@ -148,6 +169,7 @@ impl Picker {
             state: ListState::default(),
             rows: 1,
             needs_query,
+            positional: true,
             origin,
         };
         p.refilter();
@@ -168,7 +190,9 @@ impl Picker {
         };
         let at = self.origin.cursor;
         let pos = |&i: &usize| self.items[i].pos;
-        self.selected = if words.is_empty() {
+        self.selected = if !self.positional {
+            0
+        } else if words.is_empty() {
             self.shown.iter().rposition(|i| pos(i) <= at).unwrap_or(0)
         } else {
             // A grep match counts from where it is in its paragraph, and
@@ -285,7 +309,43 @@ fn title(kind: PickKind) -> (&'static str, &'static str) {
         ),
         PickKind::Text => ("Grep", "text"),
         PickKind::Marks => ("Marks", "marks"),
+        PickKind::Jumps => ("Jumps", "jumps"),
     }
+}
+
+/// The citations among `anchors`: their text, and the first work's title.
+fn citation_items<'a>(
+    doc: &Document,
+    l: &DocLayout,
+    anchors: impl Iterator<Item = &'a crate::layout::Anchor>,
+) -> Vec<PickItem> {
+    anchors
+        .filter_map(|a| {
+            let c = doc.citations.get(a.id).filter(|c| !c.bibliography)?;
+            let label = if c.text.trim().is_empty() {
+                anchor_text(l, a)
+            } else {
+                one_line(&c.text)
+            };
+            let detail = match c.items.first() {
+                Some(first) => {
+                    let title = first.title.clone().unwrap_or_default();
+                    match c.items.len() {
+                        1 => title,
+                        n => format!("{title} (+{} more)", n - 1),
+                    }
+                }
+                None => String::new(),
+            };
+            let all: Vec<String> = c.items.iter().map(reference).collect();
+            Some(PickItem::searching(
+                a.start,
+                label,
+                one_line(&detail),
+                &all.join(" "),
+            ))
+        })
+        .collect()
 }
 
 /// The items of a picker that reads only the document.
@@ -315,33 +375,7 @@ pub fn items(kind: PickKind, doc: &Document, l: &DocLayout) -> Vec<PickItem> {
         PickKind::Figures => from_targets(targets::figures(l)),
         PickKind::Tables => from_targets(targets::tables(l)),
         PickKind::Equations => from_targets(targets::equations(l)),
-        PickKind::Citations => anchors(AnchorKind::Citation)
-            .filter_map(|a| {
-                let c = doc.citations.get(a.id).filter(|c| !c.bibliography)?;
-                let label = if c.text.trim().is_empty() {
-                    anchor_text(l, a)
-                } else {
-                    one_line(&c.text)
-                };
-                let detail = match c.items.first() {
-                    Some(first) => {
-                        let title = first.title.clone().unwrap_or_default();
-                        match c.items.len() {
-                            1 => title,
-                            n => format!("{title} (+{} more)", n - 1),
-                        }
-                    }
-                    None => String::new(),
-                };
-                let all: Vec<String> = c.items.iter().map(reference).collect();
-                Some(PickItem::searching(
-                    a.start,
-                    label,
-                    one_line(&detail),
-                    &all.join(" "),
-                ))
-            })
-            .collect(),
+        PickKind::Citations => citation_items(doc, l, anchors(AnchorKind::Citation)),
         PickKind::Missing => anchors(AnchorKind::Citation)
             .filter_map(|a| Some((a, doc.citations.get(a.id)?)))
             .flat_map(|(a, c)| {
@@ -393,32 +427,83 @@ pub fn items(kind: PickKind, doc: &Document, l: &DocLayout) -> Vec<PickItem> {
                 ..PickItem::new(block(i), b.text.clone(), String::new())
             })
             .collect(),
-        PickKind::Marks => Vec::new(),
+        PickKind::Marks | PickKind::Jumps => Vec::new(),
     }
 }
 
 impl App {
     pub(super) fn open_picker(&mut self, kind: PickKind) {
+        self.open_source(Source::Kind(kind), "");
+    }
+
+    /// A picker with `query` already typed.
+    pub(super) fn open_picker_with(&mut self, kind: PickKind, query: &str) {
+        self.open_source(Source::Kind(kind), query);
+    }
+
+    /// `Space s R`: the last picker again, with what was typed in it.
+    pub(super) fn resume_picker(&mut self) {
+        match self.last_picker.clone() {
+            Some((source, query)) => self.open_source(source, &query),
+            None => self.message = Some("No list to resume".into()),
+        }
+    }
+
+    /// `gr`: where the work under the cursor is cited, as LSP's references.
+    pub(super) fn references(&mut self) {
+        let t = self.layout.text_pos(self.reader.cursor);
+        match marks_of::works_at(&self.document, &self.layout, t) {
+            Some((entries, works)) => self.open_source(Source::CitedAt(entries, works), ""),
+            None => {
+                self.message = Some("No citation or reference-list entry here".into());
+            }
+        }
+    }
+
+    fn open_source(&mut self, source: Source, query: &str) {
         if self.text_area.height < 3 {
             self.message = Some("The window is too small for a list".into());
             return;
         }
         let l = &self.layout;
-        let items = match kind {
-            PickKind::Marks => {
+        let line_of = |t: TextPos| super::command::line_preview(l, l.screen_pos(t).line);
+        let (items, (title, noun), needs_query) = match &source {
+            Source::Kind(PickKind::Marks) => {
                 let mut marks: Vec<_> = self.reader.marks.map.iter().collect();
                 marks.sort();
-                marks
+                let items = marks
                     .into_iter()
                     .map(|(&c, &t)| {
-                        let line = super::command::line_preview(l, l.screen_pos(t).line);
-                        PickItem::new(t, format!("{c}  {}", line.trim()), String::new())
+                        PickItem::new(t, format!("{c}  {}", line_of(t).trim()), String::new())
                     })
-                    .collect()
+                    .collect();
+                (items, title(PickKind::Marks), false)
             }
-            _ => items(kind, &self.document, l),
+            Source::Kind(PickKind::Jumps) => {
+                let items = self
+                    .reader
+                    .jumps
+                    .entries()
+                    .iter()
+                    .rev()
+                    .map(|&t| PickItem::new(t, line_of(t).trim().to_string(), String::new()))
+                    .collect();
+                (items, title(PickKind::Jumps), false)
+            }
+            Source::Kind(kind) => (
+                items(*kind, &self.document, l),
+                title(*kind),
+                *kind == PickKind::Text,
+            ),
+            Source::CitedAt(entries, works) => {
+                let cites = marks_of::citing(&self.document, l, entries, works);
+                (
+                    citation_items(&self.document, l, cites.iter()),
+                    ("Cited at", "citations of this work"),
+                    false,
+                )
+            }
         };
-        let (title, noun) = title(kind);
         if items.is_empty() {
             self.message = Some(format!("No {noun} in this document"));
             return;
@@ -432,7 +517,18 @@ impl App {
             folds: self.reader.folds.clone(),
             screen: Some((self.reader.cursor, self.reader.top, self.layout_key)),
         };
-        self.picker = Some(Picker::new(title, items, kind == PickKind::Text, origin));
+        let mut p = Picker::new(title, items, needs_query, origin);
+        p.positional = !matches!(
+            source,
+            Source::Kind(PickKind::Marks) | Source::Kind(PickKind::Jumps)
+        );
+        p.source = source;
+        p.query = query.to_string();
+        p.refilter();
+        self.picker = Some(p);
+        if !query.is_empty() {
+            self.preview_picked();
+        }
     }
 
     /// A key while a picker is open.
@@ -442,9 +538,11 @@ impl App {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let page = p.rows.max(1) as isize;
         let half = (page / 2).max(1);
+        let all = p.shown.len() as isize;
+        let g = std::mem::take(&mut p.pending_g);
         let mut typed = false;
+        // Keys that mean the same whether typing or not.
         match key.code {
-            KeyCode::Esc => return self.close_picker(false),
             KeyCode::Char('c') if ctrl => return self.close_picker(false),
             KeyCode::Enter => return self.close_picker(true),
             KeyCode::Up | KeyCode::BackTab => p.step(-1),
@@ -455,15 +553,31 @@ impl App {
             KeyCode::Char('d') if ctrl => p.step(half),
             KeyCode::PageUp => p.step(-page),
             KeyCode::PageDown => p.step(page),
-            KeyCode::Backspace => typed = p.query.pop().is_some(),
-            KeyCode::Char('w') if ctrl => {
-                delete_word(&mut p.query);
-                typed = true;
-            }
-            KeyCode::Char(c) if !ctrl && !alt => {
-                p.query.push(c);
-                typed = true;
-            }
+            // Esc stops typing; with nothing to move through, it closes.
+            KeyCode::Esc if p.typing && !p.shown.is_empty() => p.typing = false,
+            KeyCode::Esc => return self.close_picker(false),
+            _ if p.typing => match key.code {
+                KeyCode::Backspace => typed = p.query.pop().is_some(),
+                KeyCode::Char('w') if ctrl => {
+                    delete_word(&mut p.query);
+                    typed = true;
+                }
+                KeyCode::Char(c) if !ctrl && !alt => {
+                    p.query.push(c);
+                    typed = true;
+                }
+                _ => return,
+            },
+            KeyCode::Char(c) if !ctrl && !alt => match c {
+                'j' => p.step(1),
+                'k' => p.step(-1),
+                'G' => p.step(all),
+                'g' if g => p.step(-all),
+                'g' => p.pending_g = true,
+                'q' => return self.close_picker(false),
+                'i' | 'a' | 'I' | 'A' | '/' => p.typing = true,
+                _ => return,
+            },
             _ => return,
         }
         if typed {
@@ -495,6 +609,7 @@ impl App {
     /// reader was. Folds the previews opened close again on Esc.
     fn close_picker(&mut self, accept: bool) {
         let Some(p) = self.picker.take() else { return };
+        self.last_picker = Some((p.source.clone(), p.query.clone()));
         let to = p.target().filter(|_| accept);
         // Close the folds the previews opened; the choice opens its own.
         if self.reader.folds != p.origin.folds {
@@ -557,22 +672,30 @@ impl App {
 
         let prompt = Rect { height: 1, ..inner };
         let cyan = Style::default().fg(Color::Cyan);
+        let dim = Style::default().fg(Color::DarkGray);
+        let (mark, hint) = if p.typing {
+            ("> ", "")
+        } else {
+            ("  ", "   j/k move · Enter go · i type · Esc back")
+        };
         f.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled("> ", cyan),
+                Span::styled(mark, cyan),
                 Span::raw(p.query.clone()),
+                Span::styled(hint, dim),
             ])),
             prompt,
         );
-        let col = 2 + unicode_width::UnicodeWidthStr::width(p.query.as_str()) as u16;
-        f.set_cursor_position((prompt.x + col.min(prompt.width.saturating_sub(1)), prompt.y));
+        if p.typing {
+            let col = 2 + unicode_width::UnicodeWidthStr::width(p.query.as_str()) as u16;
+            f.set_cursor_position((prompt.x + col.min(prompt.width.saturating_sub(1)), prompt.y));
+        }
 
         let list_area = Rect {
             y: inner.y + 1,
             height: inner.height.saturating_sub(1),
             ..inner
         };
-        let dim = Style::default().fg(Color::DarkGray);
         if p.shown.is_empty() {
             let note = if p.needs_query && p.query.trim().is_empty() {
                 "Type to search the text"
@@ -632,6 +755,15 @@ mod tests {
         p.query = "map".into();
         p.refilter();
         assert_eq!(shown(&p), vec!["Figure 1. Map", "Table 1. Map data"]);
+    }
+
+    #[test]
+    fn marks_and_jumps_start_at_the_top() {
+        let mut p = picker(&["d", "a", "c"], 2);
+        assert_eq!(p.current().unwrap().label, "c");
+        p.positional = false;
+        p.refilter();
+        assert_eq!(p.current().unwrap().label, "d");
     }
 
     #[test]

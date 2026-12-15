@@ -12,7 +12,7 @@ use crate::reader::Outcome;
 use crate::vim::ex::{self, Ex, LineSpec, OptKind, SetArg, OPTIONS};
 use crate::vim::line_edit::{Edit, LineEdit};
 use crate::vim::{
-    Command, ExportKind, Fold, LeaderCmd, Motion, ReviewKind, ReviewMode, UiToggle, YankTarget,
+    Command, Fold, LeaderCmd, Motion, PickKind, ReviewKind, ReviewMode, UiToggle, YankTarget,
 };
 use crate::widgets::Panel;
 use crate::ColorDepth;
@@ -191,21 +191,28 @@ impl App {
                     Err(e) => e,
                 });
             }
-            LeaderCmd::Export(kind) => {
-                let ext = match kind {
-                    ExportKind::Markdown => "md",
-                    ExportKind::Text => "txt",
-                    ExportKind::Json => "json",
-                    ExportKind::Csv => "csv",
-                    ExportKind::Ansi => "ansi",
-                };
+            LeaderCmd::SaveAs => {
                 let stem = Path::new(&self.document.metadata.file_path)
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("document");
                 let mut c = CmdLine::default();
-                c.edit.text = format!("w {stem}.{ext}");
+                c.edit.text = format!("w {stem}.md");
                 self.cmdline = Some(c);
+            }
+            LeaderCmd::OpenFile => {
+                let path = self.document.metadata.file_path.clone();
+                match super::review::open_external(&path) {
+                    Ok(()) => self.message = Some(format!("Opening {path}")),
+                    Err(e) => self.error(e),
+                }
+            }
+            LeaderCmd::Resume => self.resume_picker(),
+            LeaderCmd::GrepWord => {
+                match crate::reader::text::word_under(&self.layout, self.reader.cursor) {
+                    Some(word) => self.open_picker_with(PickKind::Text, &word),
+                    None => self.message = Some("No word under the cursor".into()),
+                }
             }
         }
     }

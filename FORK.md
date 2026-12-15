@@ -22,12 +22,12 @@ Remotes: `origin` = github.com/yebo-liu/doxx, `upstream` = github.com/bgreenwell
 | Figure sizing | Figures fill the column at their real aspect ratio, not 15x80 | none |
 | Figures by relationship | Each drawing shows its own figure (via `r:embed`), PDF figures are rasterised (pdftoppm, else sips), per-run temp folder removed on exit | none |
 | Word content | Tracked insertions show (deletions hidden), hyperlink and table-cell text complete, footnotes/endnotes as superscripts with note sections at the end; comments, revisions, links and EndNote/Zotero/CSL citations kept in the model (JSON export). Parsing commits are upstreamable | none |
-| Review view | Markup / Final / Original (`gr`), review sidebar (`R`), `]c` `]a` `]r` `]n` jumps, `K` popup, `gx` opens links and DOIs | `review = "markup"` |
+| Review view | Markup / Final / Original (`Space r r`), review sidebar (`R`, `Space x x`), `]c` `]a` `]r` `]n` jumps, `K` popup, `gx` opens links and DOIs | `review = "markup"` |
 | Citations | `gd` to the reference list or note, `gz` to Zotero (local API), choose a work in `K`; citations typed as text linked to the reference list | Zotero's local API on |
 | Heading styles | Styles based on a Heading style, with an outline level, or named "heading N" are headings | none |
 | `.doc` files | Converted to `.docx` with LibreOffice (else macOS `textutil`), in a temp folder | `DOXX_SOFFICE` |
 | `?` help | `?` opens the cheat sheet (scrolls on short screens); `/` + `N` searches backward | none |
-| Leader menu | `Space` menu after LazyVim: `Space Space` headings, `Space /` grep, groups `s` lists, `z` Zotero, `r` review, `u` toggles, `y` yank, `w` windows, `x` export, `q q` quit. `Space` no longer pages down in `vim` | none |
+| Leader menu | `Space` menu with LazyVim's keys where LazyVim has the same job (`Space e`/`c s` outline, `x x` review list, `s s` headings, `s w`, `s R`, `u w`, `f o`, `gr` references): `Space Space` headings, `Space /` grep, groups `s` lists, `z` Zotero, `r` review, `f` file, `u` toggles, `y` yank, `w` windows, `q q` quit. `Space` no longer pages down in `vim` | none |
 | Pickers | Lists along the bottom (Telescope ivy): type to filter, the document previews the entry, `Enter` goes, `Esc` returns | none |
 | More jumps | `]f` `[f` figures (or their captions), `]t` `[t` tables, `]e` `[e` equations, `]u` `[u` links | none |
 | Vim plus | Folds (`zc` `zo` `za` `zM` `zR`...), jump labels (`s`, `S`), which-key panel, `:` command line (`:set`, `:w`, `:marks`...) | `which_key = true`, `which_key_delay = 400` |

@@ -133,6 +133,8 @@ pub enum PickKind {
     Text,
     /// The marks set with `m`.
     Marks,
+    /// Places jumped from, newest first (`Ctrl-o` walks them).
+    Jumps,
 }
 
 /// Markup, Final or Original, as the leader menu sets them.
@@ -154,16 +156,6 @@ pub enum UiToggle {
     Highlight,
 }
 
-/// Formats the leader menu's `x` group writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExportKind {
-    Markdown,
-    Text,
-    Json,
-    Csv,
-    Ansi,
-}
-
 /// Commands only the leader menu (`Space`) reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaderCmd {
@@ -174,8 +166,14 @@ pub enum LeaderCmd {
     Toggle(UiToggle),
     /// Copy the full references of the citation under the cursor.
     CopyReference,
-    /// Open the command line with `:w <name>.<ext>`.
-    Export(ExportKind),
+    /// Open the command line with `:w <name>.md`, to save a copy.
+    SaveAs,
+    /// Open the document in the app the system opens it with (Word).
+    OpenFile,
+    /// The last list again, with what was typed in it.
+    Resume,
+    /// Grep for the word under the cursor.
+    GrepWord,
 }
 
 /// `Ctrl-w` and the key after it: focus between the text and the sidebar.
@@ -189,6 +187,8 @@ pub enum WindowCmd {
     Right,
     /// `p`: the window used before.
     Previous,
+    /// `c`, `q` or `o`: close the sidebar.
+    Close,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,8 +304,10 @@ pub enum Command {
     },
     /// `:`
     CommandLine,
-    /// `gr`: Markup → Final → Original.
+    /// `Space r r`: Markup → Final → Original.
     CycleReview,
+    /// `gr`: where the work under the cursor is cited, as LSP references.
+    References,
     /// `R`: show or hide the review sidebar.
     ToggleSidebar,
     /// `K`: what is under the cursor, in a popup.

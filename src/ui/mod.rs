@@ -85,6 +85,8 @@ pub struct App {
     popup: Option<Popup>,
     /// A leader-menu list (`Space s f`, ...).
     picker: Option<picker::Picker>,
+    /// What the last picker listed and what was typed in it (`Space s R`).
+    last_picker: Option<(picker::Source, String)>,
     layout: DocLayout,
     /// (text width, text height) the layout was built for.
     layout_key: (u16, u16),
@@ -191,6 +193,7 @@ impl App {
             sidebar_area: Rect::default(),
             popup: None,
             picker: None,
+            last_picker: None,
             review: config.display.review(),
             document: review::derive(&document, config.display.review()),
             source: document,

@@ -329,16 +329,19 @@ const VIM_HELP: &[(&str, &str)] = &[
     ),
     (
         "Review",
-        "gr markup/final/original   R sidebar   Ctrl-w w focus it",
+        "Space r r markup/final/original   R or Space x x sidebar",
     ),
     (
         "",
-        "]c [c change   ]a [a comment   ]r [r citation   ]n [n note",
+        "]c [c or ]h [h change   ]a [a comment   ]r [r citation   ]n [n note",
     ),
-    ("", "K details under the cursor   gx open link or DOI"),
+    (
+        "",
+        "K details under the cursor   gx open link or DOI   Ctrl-w w focus",
+    ),
     (
         "Citations",
-        "gd reference-list entry or note   gz cited work in Zotero",
+        "gd reference-list entry or note   gr where it is cited   gz Zotero",
     ),
     (
         "",
@@ -350,15 +353,19 @@ const VIM_HELP: &[(&str, &str)] = &[
     ),
     (
         "",
-        "e sidebar   o outline   groups (a panel lists their keys):",
+        "e outline   s lists   x review list   r review   z Zotero   f file",
     ),
     (
         "",
-        "s lists  z Zotero  r review  u toggles  y yank  w windows  x export",
+        "c contents   u toggles   y yank   w windows (a panel lists keys)",
+    ),
+    (
+        "",
+        "As in LazyVim: e  x x  c s  s s  s w  s R  u w  u z  w d  f o",
     ),
     (
         "Lists",
-        "type to filter   Ctrl-n Ctrl-p Up Down move   Enter go   Esc back",
+        "type to filter   Ctrl-j Ctrl-k move   Enter go   Esc then j k, Esc back",
     ),
     (
         "Other",

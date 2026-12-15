@@ -80,6 +80,62 @@ pub fn at(l: &DocLayout, t: TextPos) -> Vec<Anchor> {
     v
 }
 
+/// For `gr`: the reference-list entries and the works under `t`. On a
+/// citation, the works it cites and their entries; in the reference list,
+/// the entry `t` is in. None anywhere else.
+pub fn works_at(doc: &Document, l: &DocLayout, t: TextPos) -> Option<(Vec<usize>, Vec<CitedItem>)> {
+    let cited = at(l, t).into_iter().find_map(|a| {
+        let c = doc.citations.get(a.id)?;
+        (a.kind == AnchorKind::Citation && !c.bibliography && !c.items.is_empty()).then_some(c)
+    });
+    if let Some(c) = cited {
+        let mut entries: Vec<usize> = c
+            .items
+            .iter()
+            .filter_map(|i| bibliography_entry(doc, l, i).map(|p| p.block))
+            .collect();
+        entries.sort_unstable();
+        entries.dedup();
+        return Some((entries, c.items.clone()));
+    }
+    bibliography_blocks(doc, l)
+        .contains(&t.block)
+        .then(|| (vec![t.block], Vec::new()))
+}
+
+/// The citations of a work listed at one of `entries`, or of one of `works`.
+pub fn citing(
+    doc: &Document,
+    l: &DocLayout,
+    entries: &[usize],
+    works: &[CitedItem],
+) -> Vec<Anchor> {
+    let listed = |i: &CitedItem| {
+        works.iter().any(|w| same_work(w, i))
+            || bibliography_entry(doc, l, i).is_some_and(|p| entries.contains(&p.block))
+    };
+    l.anchors
+        .iter()
+        .filter(|a| a.kind == AnchorKind::Citation)
+        .filter(|a| {
+            doc.citations
+                .get(a.id)
+                .is_some_and(|c| !c.bibliography && c.items.iter().any(listed))
+        })
+        .copied()
+        .collect()
+}
+
+/// Whether two cited items name the same work: the same Zotero item, DOI
+/// or title, or the same description.
+fn same_work(a: &CitedItem, b: &CitedItem) -> bool {
+    let eq = |x: &Option<String>, y: &Option<String>| match (x, y) {
+        (Some(x), Some(y)) => !x.trim().is_empty() && x.trim().eq_ignore_ascii_case(y.trim()),
+        _ => false,
+    };
+    a == b || eq(&a.zotero_uri, &b.zotero_uri) || eq(&a.doi, &b.doi) || eq(&a.title, &b.title)
+}
+
 /// Blocks that hold the reference list: those inside a bibliography field,
 /// or else those under a heading named like one ("References",
 /// "Bibliography", "Literature cited", "Works cited").
@@ -300,6 +356,79 @@ mod tests {
             let l = DocLayout::build(&d, 80, &LayoutOptions::default());
             let e = bibliography_entry(&d, &l, &item("Smith, B.", "2010", "The paper we want"));
             assert_eq!(e.map(|t| l.blocks[t.block].element), Some(3));
+        }
+
+        /// A citation run of citation `id`.
+        fn cite(text: &str, id: usize) -> FormattedRun {
+            FormattedRun {
+                text: text.into(),
+                meta: RunMeta {
+                    citation: Some(id),
+                    ..RunMeta::default()
+                },
+                ..FormattedRun::default()
+            }
+        }
+
+        fn cites(runs: Vec<FormattedRun>) -> DocumentElement {
+            DocumentElement::Paragraph { runs }
+        }
+
+        #[test]
+        fn references_of_a_work_from_a_citation_or_its_entry() {
+            let plain = |t: &str| FormattedRun {
+                text: t.into(),
+                ..FormattedRun::default()
+            };
+            let mut d = doc(vec![
+                cites(vec![plain("First "), cite("(Bono, 2019)", 0), plain(".")]),
+                cites(vec![plain("Then "), cite("(Biggin, 2015)", 1), plain(".")]),
+                cites(vec![plain("Both "), cite("(Biggin, 2015; Bono, 2019)", 2)]),
+                heading(1, "References", None),
+                para("Biggin, A. J. (2015). Palaeomagnetic field intensity."),
+                para("Bono, R. K. (2019). Young inner core inferred."),
+            ]);
+            let bono = item("Bono, R. K.", "2019", "Young inner core");
+            let biggin = item("Biggin, A. J.", "2015", "Palaeomagnetic field intensity");
+            let works = [vec![bono.clone()], vec![biggin.clone()], vec![biggin, bono]];
+            for items in works {
+                d.citations.push(Citation {
+                    source: CitationSource::Zotero,
+                    bibliography: false,
+                    text: String::new(),
+                    items,
+                });
+            }
+            let l = DocLayout::build(&d, 80, &LayoutOptions::default());
+            let element = |t: TextPos| l.blocks[t.block].element;
+            let citing_elements = |entries: &[usize], works: &[CitedItem]| -> Vec<usize> {
+                citing(&d, &l, entries, works)
+                    .iter()
+                    .map(|a| element(a.start))
+                    .collect()
+            };
+
+            // On the first citation: Bono's entry, and the two that cite it.
+            let (entries, works) = works_at(&d, &l, super::tp(0, 8)).expect("a citation");
+            assert_eq!(
+                entries
+                    .iter()
+                    .map(|&b| l.blocks[b].element)
+                    .collect::<Vec<_>>(),
+                vec![5]
+            );
+            assert_eq!(citing_elements(&entries, &works), vec![0, 2]);
+
+            // On Biggin's entry in the reference list.
+            let entry = (0..l.blocks.len())
+                .find(|&b| l.blocks[b].element == 4)
+                .unwrap();
+            let (entries, works) = works_at(&d, &l, super::tp(entry, 3)).expect("an entry");
+            assert!(works.is_empty());
+            assert_eq!(citing_elements(&entries, &works), vec![1, 2]);
+
+            // Plain text cites nothing.
+            assert_eq!(works_at(&d, &l, super::tp(0, 1)), None);
         }
 
         #[test]

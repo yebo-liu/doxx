@@ -9,8 +9,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{
-    Command, ExportKind, Feed, FindKind, Fold, LeaderCmd, Motion, PendingKind, PickKind,
-    ReviewKind, ReviewMode, Scroll, TextObject, UiToggle, VisualKind, WindowCmd, YankTarget,
+    Command, Feed, FindKind, Fold, LeaderCmd, Motion, PendingKind, PickKind, ReviewKind,
+    ReviewMode, Scroll, TextObject, UiToggle, VisualKind, WindowCmd, YankTarget,
 };
 
 /// A key that waits for one more key.
@@ -356,6 +356,9 @@ fn lookup(key: Key, count: Option<usize>, visual: bool, yanking: bool) -> Option
             // Most terminals send Ctrl-i as Tab; some report it as is.
             'i' => Cmd(Command::JumpNewer { count }),
             'w' => Pre(Prefix::Window),
+            // As LazyVim's window keys; Backspace is a separate key.
+            'h' => Cmd(Command::Window(WindowCmd::Left)),
+            'l' => Cmd(Command::Window(WindowCmd::Right)),
             _ => return None,
         },
         Key::Special(code) => match code {
@@ -390,7 +393,8 @@ fn complete(prefix: Prefix, key: Key) -> Option<Action> {
         (Prefix::G, 'E') => Mv(Motion::WordEndBack { big: true }),
         (Prefix::G, 'j') => Mv(Motion::Down),
         (Prefix::G, 'k') => Mv(Motion::Up),
-        (Prefix::G, 'r') => Cmd(Command::CycleReview),
+        // LSP's "references": where the work under the cursor is cited.
+        (Prefix::G, 'r') => Cmd(Command::References),
         (Prefix::G, 'x') => Cmd(Command::OpenLink),
         (Prefix::G, 'd') => Cmd(Command::GotoTarget),
         (Prefix::G, 'z') => Cmd(Command::OpenInZotero),
@@ -403,10 +407,11 @@ fn complete(prefix: Prefix, key: Key) -> Option<Action> {
         (Prefix::BigZ, 'Z' | 'Q') => Cmd(Command::Quit),
         (Prefix::Bracket { forward: false }, '[') => Mv(Motion::SectionBack),
         (Prefix::Bracket { forward: true }, ']') => Mv(Motion::SectionFwd),
-        (Prefix::Bracket { forward }, 'c' | 'a' | 'r' | 'n' | 'f' | 't' | 'e' | 'u') => {
+        (Prefix::Bracket { forward }, 'c' | 'h' | 'a' | 'r' | 'n' | 'f' | 't' | 'e' | 'u') => {
             Mv(Motion::Review {
                 kind: match c {
-                    'c' => ReviewKind::Change,
+                    // `h` for hunk, as gitsigns in LazyVim.
+                    'c' | 'h' => ReviewKind::Change,
                     'a' => ReviewKind::Comment,
                     'r' => ReviewKind::Citation,
                     'n' => ReviewKind::Note,
@@ -423,6 +428,7 @@ fn complete(prefix: Prefix, key: Key) -> Option<Action> {
         (Prefix::Window, 'h') => Cmd(Command::Window(WindowCmd::Left)),
         (Prefix::Window, 'l') => Cmd(Command::Window(WindowCmd::Right)),
         (Prefix::Window, 'p') => Cmd(Command::Window(WindowCmd::Previous)),
+        (Prefix::Window, 'c' | 'q' | 'o') => Cmd(Command::Window(WindowCmd::Close)),
         (Prefix::Find(kind), c) => Mv(Motion::Find { kind, c }),
         (Prefix::Mark, 'a'..='z') => Cmd(Command::SetMark(c)),
         (Prefix::Quote { exact }, 'a'..='z') => Cmd(Command::JumpMark { mark: c, exact }),
@@ -445,13 +451,17 @@ fn leader(group: Option<char>, c: char) -> Option<Action> {
     let pick = |k| Cmd(Command::Leader(L::Pick(k)));
     let run = |cmd| Cmd(Command::Leader(cmd));
     let action = match (group, c) {
+        // The top level and the groups follow LazyVim where doxx has the
+        // same thing: `e` explorer, `x` Trouble's list, `c s` the outline,
+        // `u` toggles, `w` windows, `f o` open in the system app.
         (None, ' ') => pick(PickKind::Headings),
         (None, '/') => pick(PickKind::Text),
         (None, ':') => Cmd(Command::CommandLine),
         (None, '?') => Cmd(Command::ToggleHelp),
-        (None, 'e') => Cmd(Command::ToggleSidebar),
-        (None, 'o') => Cmd(Command::ToggleOutline),
-        (None, 's' | 'z' | 'r' | 'u' | 'y' | 'w' | 'x' | 'q') => Pre(Prefix::Leader(Some(c))),
+        (None, 'e' | 'o') => Cmd(Command::ToggleOutline),
+        (None, 's' | 'z' | 'r' | 'u' | 'y' | 'w' | 'x' | 'c' | 'f' | 'q') => {
+            Pre(Prefix::Leader(Some(c)))
+        }
 
         (Some('s'), 's') => pick(PickKind::Headings),
         (Some('s'), 'f') => pick(PickKind::Figures),
@@ -462,16 +472,16 @@ fn leader(group: Option<char>, c: char) -> Option<Action> {
         (Some('s'), 'n') => pick(PickKind::Notes),
         (Some('s'), 'l') => pick(PickKind::Links),
         (Some('s'), 'm') => pick(PickKind::Marks),
-        (Some('s'), 'g') => pick(PickKind::Text),
-        (Some('s'), 'w') => Cmd(Command::SearchWord {
-            forward: true,
-            count: None,
-        }),
-        (Some('s'), 'k') => Cmd(Command::ToggleHelp),
+        (Some('s'), 'j') => pick(PickKind::Jumps),
+        (Some('s'), 'g' | 'b') => pick(PickKind::Text),
+        (Some('s'), 'w') => run(L::GrepWord),
+        (Some('s'), 'R') => run(L::Resume),
+        (Some('s'), 'k' | 'h') => Cmd(Command::ToggleHelp),
 
         (Some('z'), 'z') => Cmd(Command::OpenInZotero),
         (Some('z'), 'o') => Cmd(Command::OpenLink),
         (Some('z'), 'd') => Cmd(Command::GotoTarget),
+        (Some('z'), 'r') => Cmd(Command::References),
         (Some('z'), 'k') => Cmd(Command::Popup),
         (Some('z'), 'y') => run(L::CopyReference),
         (Some('z'), 'm') => pick(PickKind::Missing),
@@ -486,12 +496,20 @@ fn leader(group: Option<char>, c: char) -> Option<Action> {
         (Some('r'), 'a') => run(L::SidebarTab(ReviewKind::Comment)),
         (Some('r'), 'n') => run(L::SidebarTab(ReviewKind::Note)),
 
+        (Some('x'), 'x') => Cmd(Command::ToggleSidebar),
+
+        (Some('c'), 's') => Cmd(Command::ToggleOutline),
+
+        (Some('f'), 'o') => run(L::OpenFile),
+        (Some('f'), 's') => run(L::SaveAs),
+
         (Some('u'), 'i') => run(L::Toggle(UiToggle::Images)),
         (Some('u'), 'c') => run(L::Toggle(UiToggle::Color)),
-        (Some('u'), 'w') => run(L::Toggle(UiToggle::TextWidth)),
-        (Some('u'), 's') => run(L::Toggle(UiToggle::SmoothScroll)),
+        (Some('u'), 'w' | 'z') => run(L::Toggle(UiToggle::TextWidth)),
+        (Some('u'), 'S') => run(L::Toggle(UiToggle::SmoothScroll)),
         (Some('u'), 'k') => run(L::Toggle(UiToggle::WhichKey)),
         (Some('u'), 'h') => run(L::Toggle(UiToggle::Highlight)),
+        (Some('u'), 'r') => Cmd(Command::Escape),
 
         (Some('y'), 'y') => Cmd(Command::Yank {
             target: YankTarget::Line,
@@ -508,12 +526,7 @@ fn leader(group: Option<char>, c: char) -> Option<Action> {
         (Some('w'), 'h') => Cmd(Command::Window(WindowCmd::Left)),
         (Some('w'), 'l') => Cmd(Command::Window(WindowCmd::Right)),
         (Some('w'), 'p') => Cmd(Command::Window(WindowCmd::Previous)),
-
-        (Some('x'), 'm') => run(L::Export(ExportKind::Markdown)),
-        (Some('x'), 't') => run(L::Export(ExportKind::Text)),
-        (Some('x'), 'j') => run(L::Export(ExportKind::Json)),
-        (Some('x'), 'c') => run(L::Export(ExportKind::Csv)),
-        (Some('x'), 'a') => run(L::Export(ExportKind::Ansi)),
+        (Some('w'), 'd') => Cmd(Command::Window(WindowCmd::Close)),
 
         (Some('q'), 'q') => Cmd(Command::Quit),
         _ => return None,
@@ -1011,6 +1024,28 @@ mod tests {
         assert_eq!(last(" zd"), cmd(Command::GotoTarget));
         assert_eq!(last(" qq"), cmd(Command::Quit));
         assert_eq!(last(" !"), Feed::Ignored);
+        // Keys that mean the same in LazyVim.
+        let lead = |c| cmd(Command::Leader(c));
+        assert_eq!(last(" e"), cmd(Command::ToggleOutline));
+        assert_eq!(last(" cs"), cmd(Command::ToggleOutline));
+        assert_eq!(last(" xx"), cmd(Command::ToggleSidebar));
+        assert_eq!(last(" fo"), lead(LeaderCmd::OpenFile));
+        assert_eq!(last(" sR"), lead(LeaderCmd::Resume));
+        assert_eq!(last(" sw"), lead(LeaderCmd::GrepWord));
+        assert_eq!(last(" sb"), lead(LeaderCmd::Pick(PickKind::Text)));
+        assert_eq!(last(" sj"), lead(LeaderCmd::Pick(PickKind::Jumps)));
+        assert_eq!(last(" sh"), cmd(Command::ToggleHelp));
+        assert_eq!(last(" wd"), cmd(Command::Window(WindowCmd::Close)));
+        assert_eq!(last(" ur"), cmd(Command::Escape));
+        let width = lead(LeaderCmd::Toggle(crate::vim::UiToggle::TextWidth));
+        assert_eq!(last(" uz"), width);
+        assert_eq!(last(" uw"), width);
+        assert_eq!(
+            last(" uS"),
+            lead(LeaderCmd::Toggle(crate::vim::UiToggle::SmoothScroll))
+        );
+        // Spelling in LazyVim, so nothing here.
+        assert_eq!(last(" us"), Feed::Ignored);
         assert_eq!(last(" s!"), Feed::Ignored);
         // Counts and a pending yank do not carry into the menu.
         assert_eq!(last("y "), Feed::Ignored);
@@ -1134,7 +1169,17 @@ mod tests {
                 Some(3)
             )
         );
-        assert_eq!(last("gr"), cmd(Command::CycleReview));
+        assert_eq!(last("gr"), cmd(Command::References));
+        assert_eq!(
+            last("]h"),
+            mv(
+                Motion::Review {
+                    kind: ReviewKind::Change,
+                    forward: true
+                },
+                None
+            )
+        );
         assert_eq!(last("gx"), cmd(Command::OpenLink));
         assert_eq!(last("gd"), cmd(Command::GotoTarget));
         assert_eq!(last("gz"), cmd(Command::OpenInZotero));
@@ -1154,6 +1199,21 @@ mod tests {
         );
         p.feed(ctrl('w'), false);
         assert_eq!(p.feed(key('x'), false), Feed::Ignored);
+        for c in ['c', 'q', 'o'] {
+            p.feed(ctrl('w'), false);
+            assert_eq!(
+                p.feed(key(c), false),
+                cmd(Command::Window(WindowCmd::Close))
+            );
+        }
+        assert_eq!(
+            p.feed(ctrl('h'), false),
+            cmd(Command::Window(WindowCmd::Left))
+        );
+        assert_eq!(
+            p.feed(ctrl('l'), false),
+            cmd(Command::Window(WindowCmd::Right))
+        );
     }
 
     #[test]
