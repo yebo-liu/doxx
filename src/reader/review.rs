@@ -1,6 +1,7 @@
 //! Review marks under and around the cursor: `]c` `[c` and friends, and what
 //! `K` and `gx` look at.
 
+use crate::document::parsing::text_citations::is_reference_heading;
 use crate::document::{CitedItem, Document, NoteKind};
 use crate::layout::{Anchor, AnchorKind, DocLayout, TextPos};
 use crate::vim::ReviewKind;
@@ -78,16 +79,7 @@ fn bibliography_blocks(doc: &Document, l: &DocLayout) -> Vec<usize> {
         return blocks;
     }
     for s in &l.sections {
-        let title = l.blocks[s.block].text.to_lowercase();
-        let named = [
-            "reference",
-            "bibliograph",
-            "literature cited",
-            "works cited",
-        ]
-        .iter()
-        .any(|w| title.contains(w));
-        if named {
+        if is_reference_heading(&l.blocks[s.block].text) {
             blocks
                 .extend((s.block + 1..l.blocks.len()).take_while(|&b| l.blocks[b].element < s.end));
         }

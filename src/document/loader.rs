@@ -131,7 +131,7 @@ pub fn load_document(file_path: &Path, image_options: ImageOptions) -> Result<Do
 
     let metadata = build_metadata(file_path, file_size, state.word_count);
 
-    Ok(Document {
+    let mut document = Document {
         title,
         metadata,
         elements,
@@ -139,7 +139,10 @@ pub fn load_document(file_path: &Path, image_options: ImageOptions) -> Result<Do
         comments,
         notes,
         citations,
-    })
+    };
+    // Citations typed as text, linked to the reference list.
+    super::parsing::text_citations::link(&mut document);
+    Ok(document)
 }
 
 /// `Document::comments` from docx-rs's comments, in Word's order. A reply's

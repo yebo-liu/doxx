@@ -369,6 +369,9 @@ pub fn wrap_text(s: &str, width: usize, max: usize) -> Vec<String> {
 
 /// "Doe, J., Roe, R. & Poe, P. (2019). Title. Journal, 12(2), 143–147. https://doi.org/…"
 pub fn reference(item: &CitedItem) -> String {
+    if let Some(r) = &item.reference {
+        return r.clone();
+    }
     let mut s = String::new();
     let n = item.authors.len();
     let authors = match n {

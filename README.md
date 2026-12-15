@@ -375,7 +375,7 @@ doxx remembers, per document, the cursor position, the marks `a`-`z`, closed fol
 
 ## Navigation
 
-With the `vim` preset (the default) doxx shows a cursor and reads like vim in normal mode. Most keys take a count (`5j`, `3}`, `2n`). Press `F1` in doxx for a summary.
+With the `vim` preset (the default) doxx shows a cursor and reads like vim in normal mode. Most keys take a count (`5j`, `3}`, `2n`). Press `?` (or `F1`) in doxx for a cheat sheet of every key.
 
 | Keys | Action |
 |------|--------|
@@ -391,7 +391,7 @@ With the `vim` preset (the default) doxx shows a cursor and reads like vim in no
 | `d` `u`, `Ctrl-d` `Ctrl-u` | Half page down / up |
 | `Space` `Ctrl-f` `PageDown`, `Ctrl-b` `PageUp` | Page down / up |
 | `zz` `zt` `zb` | Put the cursor line in the middle, at the top, at the bottom |
-| `/` `?` | Search forward / backward (smartcase; `Up`/`Down` recall earlier searches) |
+| `/` | Search (smartcase; `Up`/`Down` recall earlier searches; `N` goes backward) |
 | `n` `N`, `*` `#` | Next / previous match, search for the word under the cursor |
 | `Esc` | Hide search highlights, leave visual mode |
 | `m{a-z}`, `'{a-z}`, `` `{a-z} `` | Set a mark, jump to its line, jump to its exact place |
@@ -412,7 +412,7 @@ With the `vim` preset (the default) doxx shows a cursor and reads like vim in no
 | `gz` | Show the cited work in Zotero (see below) |
 | `R` | Review sidebar: comments, changes, citations and notes, following the cursor (`Ctrl-w w` to focus it, then `j`/`k`, `Enter`, `h`/`l` for tabs, `K`, `Esc`) |
 | `o` | Outline (`j`/`k` and `Enter` to jump, `o` or `Esc` to close) |
-| `F1` | Help |
+| `?` `F1` | Cheat sheet of every key (`j`/`k` scroll it on a short screen) |
 | `q` | Quit |
 
 Yanked text goes to the system clipboard, or through the terminal (OSC 52) over SSH. The mouse wheel scrolls, a click places the cursor and a drag selects.
@@ -420,6 +420,8 @@ Yanked text goes to the system clipboard, or through the terminal (OSC 52) over 
 **Review.** Word documents with tracked changes open in Markup: insertions underlined (green), deletions struck through (red), commented text highlighted, citations cyan and links blue. The status bar shows the mode. Footnotes and endnotes appear as superscript numbers and are listed at the end of the document.
 
 **Citations.** EndNote, Zotero and Mendeley (CSL) citations are read from the document, so `K` on a citation lists the full references. With several works, `j`/`k` choose one, `Enter` opens its DOI, `z` shows it in Zotero, `d` jumps to its reference-list entry and `y` copies the reference. `gz` and `z` use the Zotero running on your computer (Zotero 7 or later, with *Settings → Advanced → Allow other applications on this computer to communicate with Zotero* on). Zotero citations open their own item; EndNote citations are looked up in your library by DOI and title. Nothing leaves your computer.
+
+Citations typed as text, as in a manuscript whose reference-manager fields were converted to plain text, work too: when the document has a reference list (under a "References" heading), `(Smith et al., 2020; Jones and Lee, 2019a)` and `Smith et al. (2020)` are linked to its entries. A work the list lacks is shown as "not found in the reference list", which makes missing or mistyped references easy to spot with `]r` and the sidebar.
 
 A closed section shows its heading and `⋯ N lines`. Searching, jumping to a mark or choosing a heading in the outline opens the sections it lands in. After a prefix key such as `g`, `z`, `[`, `m`, `'` or `y`, a short pause lists what can follow (marks show their line).
 

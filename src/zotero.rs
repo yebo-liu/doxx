@@ -62,10 +62,7 @@ pub fn find(item: &CitedItem) -> Result<Option<String>, String> {
     }
     let query = match (&item.title, item.authors.first()) {
         (Some(t), _) => t.split_whitespace().take(10).collect::<Vec<_>>().join(" "),
-        (None, Some(a)) => {
-            let family = a.split(',').next().unwrap_or(a);
-            format!("{family} {}", item.year.clone().unwrap_or_default())
-        }
+        (None, Some(a)) => format!("{} {}", family(a), year_digits(item)),
         (None, None) => return Ok(None),
     };
     let path = format!(
@@ -110,6 +107,25 @@ pub fn best_match(results: &Value, item: &CitedItem) -> Option<String> {
                     && (t.contains(title.as_str()) || title.contains(t.as_str()))
                     && date.contains(year)
             })
+        })
+        .or_else(|| {
+            // Only a name and a year: the one result by that first author in
+            // that year.
+            if title.is_some() || doi.is_some() {
+                return None;
+            }
+            let family = norm(family(item.authors.first()?));
+            let year = year_digits(item);
+            if family.is_empty() || year.is_empty() {
+                return None;
+            }
+            let mut by = list.iter().filter(|r| {
+                let first = r["data"]["creators"][0]["lastName"].as_str().map(norm);
+                let date = r["data"]["date"].as_str().unwrap_or_default();
+                first.as_deref() == Some(family.as_str()) && date.contains(&year)
+            });
+            let one = by.next()?;
+            by.next().is_none().then_some(one)
         })?;
     let key = found["key"].as_str()?;
     let library = &found["library"];
@@ -119,6 +135,23 @@ pub fn best_match(results: &Value, item: &CitedItem) -> Option<String> {
     } else {
         Some(format!("zotero://select/library/items/{key}"))
     }
+}
+
+/// The family name in `Smith, J.`, `Smith et al.` or `Smith and Jones`.
+fn family(author: &str) -> &str {
+    let a = author.split(',').next().unwrap_or(author);
+    let a = a.split(" et al").next().unwrap_or(a);
+    a.split(" and ").next().unwrap_or(a).trim()
+}
+
+/// `2023` from `2023b`.
+fn year_digits(item: &CitedItem) -> String {
+    item.year
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches(|c: char| c.is_ascii_lowercase())
+        .to_string()
 }
 
 fn norm(s: &str) -> String {
@@ -269,6 +302,21 @@ mod tests {
         ]);
         let mut wanted = item("Changing Views on Earth's Deep Mantle", None);
         assert_eq!(best_match(&prefixed, &wanted), None, "needs the year");
+        let by_name: Value = serde_json::json!([
+            {"key": "DDD", "library": {"type": "user", "id": 1},
+             "data": {"title": "X", "date": "2023-05", "creators": [{"lastName": "Davidson"}]}},
+            {"key": "EEE", "library": {"type": "user", "id": 1},
+             "data": {"title": "Y", "date": "2021", "creators": [{"lastName": "Davidson"}]}},
+        ]);
+        let named = CitedItem {
+            authors: vec!["Davidson et al.".into()],
+            year: Some("2023b".into()),
+            ..CitedItem::default()
+        };
+        assert_eq!(
+            best_match(&by_name, &named),
+            Some("zotero://select/library/items/DDD".into())
+        );
         wanted.year = Some("2004".into());
         assert_eq!(
             best_match(&prefixed, &wanted),

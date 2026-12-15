@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `R` opens a review sidebar listing comments (with replies and resolved state), changes, citations and notes; it follows the cursor and `Ctrl-w w` focuses it
 - `]c`/`[c`, `]a`/`[a`, `]r`/`[r`, `]n`/`[n` jump between tracked changes, comments, citations and note references
 - `gd` jumps from a citation to its reference-list entry and from a note number to the note; `gz` shows the cited work in your local Zotero library (EndNote citations are matched by DOI and title)
+- Citations typed as text, `(Smith et al., 2020)` or `Smith et al. (2020)`, are linked to the document's reference list, so `]r`, `K`, `gd`, `gz` and the sidebar work on manuscripts without reference-manager fields; works missing from the list are marked as such
+- `?` opens the key cheat sheet (as `F1` does), which scrolls with `j`/`k` when the screen is short
 - Note numbers, citations and links inside table cells work with `]n`, `]r`, `K`, `gd` and the sidebar too
 - In a citation's `K` popup, `j`/`k` choose a work, `Enter` opens its DOI, `z` shows it in Zotero, `d` jumps to its entry, `y` copies the reference
 - `K` shows what is under the cursor: a comment thread, who changed the text and when, the full references of a citation, a note, a link; `gx` opens a link or a cited work's DOI
@@ -33,12 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Declared minimum supported Rust version (MSRV) of 1.88 in `Cargo.toml` ([#87](https://github.com/bgreenwell/doxx/issues/87))
 
 ### Fixed
+- Headings whose paragraph style is based on a Heading style, has an outline level, or is named "heading N" under another id (as Word writes in Chinese and other languages) were read as plain paragraphs, so the outline, folds and section jumps missed them
 - Text added with tracked changes, text inside hyperlinks, and words in table cells split across runs were missing or broken; tracked deletions no longer show
 - A tab between words no longer glues them together
 
 ### Changed
 - Documents with many pictures open up to 10 times faster: pictures are no longer decoded and re-encoded while the file is read
-- `vim` is the default keymap preset; `default` and `less` remain available
+- `vim` is the default keymap preset; `default` and `less` remain available. In it `?` is help rather than backward search (`/` then `N` searches backward)
 - The viewer scrolls by screen line rather than by paragraph, and the border box is gone, leaving the full window for text, a status line and a message line
 - Search runs in the document view instead of a separate results page
 - README Rust version badge now reflects the actual 1.88+ MSRV instead of a stale 1.70+ ([#87](https://github.com/bgreenwell/doxx/issues/87))

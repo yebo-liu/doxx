@@ -23,7 +23,9 @@ Remotes: `origin` = github.com/yebo-liu/doxx, `upstream` = github.com/bgreenwell
 | Figures by relationship | Each drawing shows its own figure (via `r:embed`), PDF figures are rasterised (pdftoppm, else sips), per-run temp folder removed on exit | none |
 | Word content | Tracked insertions show (deletions hidden), hyperlink and table-cell text complete, footnotes/endnotes as superscripts with note sections at the end; comments, revisions, links and EndNote/Zotero/CSL citations kept in the model (JSON export). Parsing commits are upstreamable | none |
 | Review view | Markup / Final / Original (`gr`), review sidebar (`R`), `]c` `]a` `]r` `]n` jumps, `K` popup, `gx` opens links and DOIs | `review = "markup"` |
-| Citations | `gd` to the reference list or note, `gz` to Zotero (local API), choose a work in `K` | Zotero's local API on |
+| Citations | `gd` to the reference list or note, `gz` to Zotero (local API), choose a work in `K`; citations typed as text linked to the reference list | Zotero's local API on |
+| Heading styles | Styles based on a Heading style, with an outline level, or named "heading N" are headings | none |
+| `?` help | `?` opens the cheat sheet (scrolls on short screens); `/` + `N` searches backward | none |
 | Vim plus | Folds (`zc` `zo` `za` `zM` `zR`...), jump labels (`s`, `S`), which-key panel, `:` command line (`:set`, `:w`, `:marks`...) | `which_key = true`, `which_key_delay = 400` |
 | Reading core | Vim reader: screen-line layout with a cursor, motions, counts, search, marks, jumps, visual yank, smooth paging, cropped figures, saved position. `vim` is the default preset | `scrolloff = 5`, `smooth_scroll = true`, `restore_position = true` |
 | Outline navigation | `j`/`k`, `d`/`u`, `gg`/`G` move the outline selection (upstream scrolled the hidden page, so only the mouse worked); opens at the current section; `o` again closes it | none |

@@ -78,6 +78,8 @@ pub enum CitationSource {
     Zotero,
     /// `ADDIN CSL_CITATION` / `CSL_BIBLIOGRAPHY` without Zotero's prefix (Mendeley and others)
     Csl,
+    /// Typed as text, `(Smith et al., 2020)`, and found in the reference list
+    Text,
 }
 
 /// A citation field, or the bibliography field a reference manager keeps.
@@ -113,6 +115,10 @@ pub struct CitedItem {
     /// EndNote record number and library id.
     pub endnote_record: Option<String>,
     pub endnote_db: Option<String>,
+    /// The entry as the document's reference list writes it (for citations
+    /// typed as text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
 }
 
 /// A tracked change.

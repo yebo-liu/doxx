@@ -409,6 +409,7 @@ fn csl_item(entry: &Value) -> CitedItem {
         zotero_uri,
         endnote_record: None,
         endnote_db: None,
+        reference: None,
     }
 }
 
@@ -517,6 +518,7 @@ mod tests {
                     zotero_uri: None,
                     endnote_record: Some("12".into()),
                     endnote_db: Some("abc123".into()),
+                    reference: None,
                 },
                 CitedItem {
                     authors: vec!["Jones, B.".into()],
@@ -596,6 +598,7 @@ mod tests {
                 zotero_uri: Some("http://zotero.org/users/1/items/ABC".into()),
                 endnote_record: None,
                 endnote_db: None,
+                reference: None,
             }
         );
         assert_eq!(items[1].title.as_deref(), Some("Second"));
