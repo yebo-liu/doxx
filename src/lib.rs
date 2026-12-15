@@ -11,6 +11,7 @@ pub mod equation;
 pub mod export;
 pub mod image_extractor;
 pub mod keymap;
+pub mod layout;
 pub mod terminal_image;
 pub mod vim;
 pub mod widgets;
