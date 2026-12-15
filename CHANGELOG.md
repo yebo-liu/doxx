@@ -8,11 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Vim-style reading: a cursor with word, sentence, paragraph and heading motions, counts, `f`/`t` finds, marks, a jump list, visual selection and yank to the clipboard (OSC 52 over SSH)
+- Search with `/` and `?` highlights matches as you type, keeps a history, and `*`/`#` search for the word under the cursor
+- doxx reopens each document where you left it, with its marks and search history (`[display] restore_position`)
+- `[display] scrolloff` and `[display] smooth_scroll` options; page moves are animated
+- Figures scroll smoothly: one cut by the window edge shows its visible part instead of jumping
+- Mouse: click places the cursor, drag selects
 - README now documents the config file, `doxx config` subcommand, keymap presets, and custom key bindings ([#78](https://github.com/bgreenwell/doxx/issues/78))
 - The spacebar can now be bound in `config.toml` via a literal `" "` key or the `"space"` alias
 - Declared minimum supported Rust version (MSRV) of 1.88 in `Cargo.toml` ([#87](https://github.com/bgreenwell/doxx/issues/87))
 
 ### Changed
+- `vim` is the default keymap preset; `default` and `less` remain available
+- The viewer scrolls by screen line rather than by paragraph, and the border box is gone, leaving the full window for text, a status line and a message line
+- Search runs in the document view instead of a separate results page
 - README Rust version badge now reflects the actual 1.88+ MSRV instead of a stale 1.70+ ([#87](https://github.com/bgreenwell/doxx/issues/87))
 
 ### Fixed

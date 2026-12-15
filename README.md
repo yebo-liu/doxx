@@ -213,7 +213,7 @@ doxx [OPTIONS] <FILE>
 | `-o, --outline` | Start with outline view for quick navigation |
 | `-p, --page <PAGE>` | Jump to specific page number on startup |
 | `-s, --search <TERM>` | Search and highlight term immediately |
-| `-r, --restore-position` | Restore the last saved scroll position for this document |
+| `-r, --restore-position` | Reopen at the last reading position even if `restore_position = false` |
 | `--force-ui` | Force interactive UI mode (bypass TTY detection) |
 | `--color` | Enable color support for text rendering |
 
@@ -281,7 +281,7 @@ doxx --debug-terminal                               # Check what your terminal s
 
 ## Configuration
 
-doxx reads an optional config file to set a default keymap preset and override individual key bindings. Nothing here is required — doxx works out of the box with the `default` preset — but it's how you switch to vim/less-style navigation or remap keys to your own layout.
+doxx reads an optional config file to set the keymap preset, override individual key bindings and tune the reader. Nothing here is required: doxx works out of the box with the `vim` preset. The file is how you switch to the simpler single-key presets, remap keys, or change how the page looks.
 
 ### Config file location
 
@@ -295,7 +295,7 @@ Create it with:
 ```bash
 doxx config init
 ```
-This writes a default config (`preset = "default"`, no overrides) and prints the exact path it used.
+This writes a default config (`preset = "vim"`, no overrides) and prints the exact path it used.
 
 ### Managing the preset
 
@@ -308,9 +308,9 @@ Three presets are built in:
 
 | Preset | Style |
 |--------|-------|
-| `default` | Arrow keys + `j`/`k`, single-letter shortcuts (this is what the [Navigation](#navigation) table below documents) |
-| `vim` | Adds `u`/`d`/`ctrl-u`/`ctrl-d` half-page scroll, `g`/`G`/`H`/`L` for start/end, `/` to search, `N` for previous match |
-| `less` | Adds the same half-page scroll and `g`/`G`, plus `b` for page up and `Space` for page down, `/` to search, `N` for previous match |
+| `vim` | The default. A cursor, vim motions with counts, search, marks, a jump list, visual selection and yank (see [Navigation](#navigation)) |
+| `default` | Arrow keys + `j`/`k`, single-letter shortcuts |
+| `less` | Like `default`, plus half-page scroll, `g`/`G`, `b` for page up and `Space` for page down, `/` to search, `N` for previous match |
 
 `doxx config set`/`get` currently only manage `keymap.preset` — custom key bindings (below) are set by hand-editing the TOML file.
 
@@ -327,7 +327,7 @@ n = "scroll_up"
 m = "scroll_down"
 ```
 
-Each entry maps a **key string** to an **action name**. A custom binding always wins over whatever the active preset assigned to that key.
+Each entry maps a **key string** to an **action name**. A custom binding always wins over whatever the active preset assigned to that key. With the `vim` preset a custom binding applies when no key sequence is pending, so `x = "quit"` makes `x` quit, while `gx` still waits for its second key.
 
 **Key strings:**
 - A single character: `"n"`, `"/"`, `"q"`
@@ -354,9 +354,53 @@ Each entry maps a **key string** to an **action name**. A custom binding always 
 
 If a key or action string can't be parsed, doxx prints a warning to stderr and skips that entry — the rest of your config still loads. Since the TUI takes over the screen, that warning won't be visible while doxx is running; if a binding doesn't seem to take effect, run `doxx config get keymap.preset` to sanity-check the file is being read, or temporarily redirect stderr (e.g. `doxx file.docx 2>/tmp/doxx-config-errors.log`) to check for typos.
 
+### Reading options
+
+Set these under `[display]`:
+
+```toml
+[display]
+max_width = 100         # cap the text column and centre it (0 = full width)
+images = true           # show figures without passing --images
+scrolloff = 5           # lines kept visible above and below the cursor
+smooth_scroll = true    # animate page moves (about 100 ms; any key finishes it)
+restore_position = true # reopen each document where you left it
+```
+
+doxx remembers, per document, the cursor position, the marks `a`-`z` and recent searches.
+
 ## Navigation
 
-The tables below show the **default** preset. Run `doxx config set keymap.preset vim` (or `less`) to switch — see [Configuration](#configuration) above for what each preset changes, or press `h` / `F1` in doxx to see the active bindings for your current preset.
+With the `vim` preset (the default) doxx shows a cursor and reads like vim in normal mode. Most keys take a count (`5j`, `3}`, `2n`). Press `F1` in doxx for a summary.
+
+| Keys | Action |
+|------|--------|
+| `h` `j` `k` `l`, arrows | Move the cursor (a figure is one stop) |
+| `w` `b` `e` `ge`, `W` `B` `E` `gE` | Words |
+| `0` `^` `$` | Line start, first character, line end |
+| `f` `F` `t` `T` + char, `;` `,` | Find a character on the line, repeat |
+| `(` `)` / `{` `}` | Previous / next sentence, paragraph |
+| `[[` `]]` | Previous / next heading |
+| `gg` `G`, `42G`, `50%` | Start, end, line 42, halfway |
+| `H` `M` `L` | Top, middle, bottom of the window |
+| `Ctrl-e` `Ctrl-y` | Scroll one line |
+| `d` `u`, `Ctrl-d` `Ctrl-u` | Half page down / up |
+| `Space` `Ctrl-f` `PageDown`, `Ctrl-b` `PageUp` | Page down / up |
+| `zz` `zt` `zb` | Put the cursor line in the middle, at the top, at the bottom |
+| `/` `?` | Search forward / backward (smartcase; `Up`/`Down` recall earlier searches) |
+| `n` `N`, `*` `#` | Next / previous match, search for the word under the cursor |
+| `Esc` | Hide search highlights, leave visual mode |
+| `m{a-z}`, `'{a-z}`, `` `{a-z} `` | Set a mark, jump to its line, jump to its exact place |
+| `''`, `Ctrl-o` `Ctrl-i` | Back to the last jump, older / newer jumps |
+| `v` `V`, `o` | Select characters / lines, go to the other end |
+| `y` | Yank the selection; `yy` a line; `y` + motion (`yw`, `y}`); `yiw` `yap` `yis` objects |
+| `o` | Outline (`j`/`k` and `Enter` to jump, `o` or `Esc` to close) |
+| `F1` | Help |
+| `q` | Quit |
+
+Yanked text goes to the system clipboard, or through the terminal (OSC 52) over SSH. The mouse wheel scrolls, a click places the cursor and a drag selects.
+
+The table below shows the **default** preset. Run `doxx config set keymap.preset default` (or `less`) to switch, or press `h` / `F1` in doxx to see the active bindings for your current preset.
 
 | Key | Action |
 |-----|--------|
@@ -375,18 +419,17 @@ The tables below show the **default** preset. Run `doxx config set keymap.preset
 | `Enter` | Select highlighted item (outline view) |
 | `q` | Quit |
 
-**What `vim` and `less` presets change:**
+**What the `less` preset changes:**
 
-| Key | `vim` | `less` |
-|-----|-------|--------|
-| `u` / `ctrl-u` | Half-page up | Half-page up |
-| `d` / `ctrl-d` | Half-page down | Half-page down |
-| `g` / `G` | Go to start / end | Go to start / end |
-| `H` / `L` | Go to start / end | *(unbound)* |
-| `b` | *(unbound)* | Page up |
-| `Space` | *(unbound)* | Page down |
-| `/` | Search (replaces `s`) | Search (replaces `s`) |
-| `N` | Previous search match (replaces `p`) | Previous search match (replaces `p`) |
+| Key | `less` |
+|-----|--------|
+| `u` / `ctrl-u` | Half-page up |
+| `d` / `ctrl-d` | Half-page down |
+| `g` / `G` | Go to start / end |
+| `b` | Page up |
+| `Space` | Page down |
+| `/` | Search (replaces `s`) |
+| `N` | Previous search match (replaces `p`) |
 
 ## Why doxx?
 
