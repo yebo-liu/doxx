@@ -94,6 +94,8 @@ pub struct App {
     outline: Vec<OutlineItem>,
     outline_state: ListState,
     show_help: bool,
+    /// Lines the help list is scrolled by, on short screens.
+    help_scroll: u16,
     clipboard: Option<Clipboard>,
     message: Option<String>,
     /// `message` is an error (drawn in red).
@@ -152,6 +154,7 @@ impl App {
             outline,
             outline_state: ListState::default(),
             show_help: false,
+            help_scroll: 0,
             clipboard: Clipboard::new().ok(),
             message: None,
             message_is_error: false,
@@ -347,7 +350,21 @@ impl App {
         self.anim = None;
         self.show_hints = false;
         if self.show_help {
-            self.show_help = false;
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            match key.code {
+                KeyCode::Char('j') | KeyCode::Down => self.help_scroll += 1,
+                KeyCode::Char('k') | KeyCode::Up => {
+                    self.help_scroll = self.help_scroll.saturating_sub(1)
+                }
+                KeyCode::Char('d') if ctrl => self.help_scroll += 10,
+                KeyCode::Char('u') if ctrl => {
+                    self.help_scroll = self.help_scroll.saturating_sub(10)
+                }
+                _ => {
+                    self.show_help = false;
+                    self.help_scroll = 0;
+                }
+            }
             return false;
         }
         if self.panel.take().is_some() {

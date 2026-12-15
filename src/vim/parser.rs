@@ -315,7 +315,9 @@ fn lookup(key: Key, count: Option<usize>, visual: bool, yanking: bool) -> Option
             ' ' => Sc(Scroll::PageDown),
 
             '/' => Cmd(Command::StartSearch { forward: true }),
-            '?' => Cmd(Command::StartSearch { forward: false }),
+            // `?` is help here, not vim's backward search: `/` then `N`
+            // searches backward.
+            '?' => Cmd(Command::ToggleHelp),
             'n' => Cmd(Command::SearchNext {
                 reverse: false,
                 count,
@@ -920,7 +922,7 @@ mod tests {
     #[test]
     fn search_keys() {
         assert_eq!(last("/"), cmd(Command::StartSearch { forward: true }));
-        assert_eq!(last("?"), cmd(Command::StartSearch { forward: false }));
+        assert_eq!(last("?"), cmd(Command::ToggleHelp));
         assert_eq!(
             last("n"),
             cmd(Command::SearchNext {

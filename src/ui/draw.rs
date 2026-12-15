@@ -295,7 +295,7 @@ const VIM_HELP: &[(&str, &str)] = &[
     ("", "Space Ctrl-f Ctrl-b PgDn PgUp page   zz zt zb"),
     (
         "Search",
-        "/ forward   ? backward   n N   * # word   Esc clears",
+        "/ search   n N next/previous   * # word   Esc clears",
     ),
     (
         "Marks",
@@ -337,12 +337,12 @@ const VIM_HELP: &[(&str, &str)] = &[
     ),
     (
         "Other",
-        "o outline   F1 help   q quit   mouse: click, drag, wheel",
+        "o outline   ? or F1 help   q quit   mouse: click, drag, wheel",
     ),
     ("", "Counts work before most keys: 5j  3}  2n"),
 ];
 
-fn draw_help(f: &mut Frame, app: &App) {
+fn draw_help(f: &mut Frame, app: &mut App) {
     let lines: Vec<Line> = if app.vim {
         VIM_HELP
             .iter()
@@ -372,10 +372,19 @@ fn draw_help(f: &mut Frame, app: &App) {
         height: height.min(screen.height),
     };
     clear(f, area);
+    // Scroll when the screen is too short for the whole list.
+    let overflow = height.saturating_sub(area.height);
+    app.help_scroll = app.help_scroll.min(overflow);
+    let title = if overflow > 0 {
+        " Keys (j/k scroll, any other key closes) "
+    } else {
+        " Keys (any key closes) "
+    };
     let help = Paragraph::new(lines)
+        .scroll((app.help_scroll, 0))
         .block(
             Block::default()
-                .title(" Keys (any key closes) ")
+                .title(title)
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(Color::Yellow)),
         )
