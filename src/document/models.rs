@@ -288,6 +288,19 @@ pub struct TableCell {
     pub alignment: TextAlignment,
     pub formatting: TextFormatting,
     pub data_type: CellDataType,
+    /// Parts of `content` that carry run metadata (note references,
+    /// citations, links, comments, insertions).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<CellMark>,
+}
+
+/// `len` characters of a cell's content from character `start`, and what
+/// their run carried.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CellMark {
+    pub start: usize,
+    pub len: usize,
+    pub meta: RunMeta,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

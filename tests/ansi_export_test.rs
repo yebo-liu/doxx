@@ -349,12 +349,14 @@ fn create_table_document() -> Document {
                 alignment: TextAlignment::Left,
                 formatting: TextFormatting::default(),
                 data_type: CellDataType::Text,
+                marks: Vec::new(),
             },
             TableCell {
                 content: "Age".to_string(),
                 alignment: TextAlignment::Right,
                 formatting: TextFormatting::default(),
                 data_type: CellDataType::Number,
+                marks: Vec::new(),
             },
         ],
         rows: vec![vec![
@@ -363,12 +365,14 @@ fn create_table_document() -> Document {
                 alignment: TextAlignment::Left,
                 formatting: TextFormatting::default(),
                 data_type: CellDataType::Text,
+                marks: Vec::new(),
             },
             TableCell {
                 content: "30".to_string(),
                 alignment: TextAlignment::Right,
                 formatting: TextFormatting::default(),
                 data_type: CellDataType::Number,
+                marks: Vec::new(),
             },
         ]],
         metadata: TableMetadata {

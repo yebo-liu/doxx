@@ -369,6 +369,60 @@ fn table_cells_hold_final_text() {
         .expect("table");
     assert_eq!(table.rows[0][0].content, "Alpha");
     assert_eq!(table.rows[0][1].content, "10");
+    let marks = &table.rows[0][1].marks;
+    assert_eq!(marks.len(), 1);
+    assert_eq!((marks[0].start, marks[0].len), (1, 1));
+    let change = marks[0].meta.change.as_ref().expect("insertion");
+    assert_eq!(change.kind, RevisionKind::Insert);
+    assert_eq!(change.author, "Ann");
+}
+
+#[test]
+fn table_cells_keep_note_references_for_the_layout() {
+    use doxx::layout::{AnchorKind, DocLayout, LayoutOptions};
+    let noted = Paragraph::new()
+        .add_run(Run::new().add_text("Kwagunt Formation"))
+        .add_run(
+            Run::new().add_footnote_reference(
+                Footnote::new()
+                    .add_content(Paragraph::new().add_run(Run::new().add_text("Corrected."))),
+            ),
+        );
+    let docx = Docx::new().add_table(Table::new(vec![
+        TableRow::new(vec![
+            TableCell::new().add_paragraph(Paragraph::new().add_run(Run::new().add_text("Unit"))),
+            TableCell::new().add_paragraph(Paragraph::new().add_run(Run::new().add_text("Age"))),
+        ]),
+        TableRow::new(vec![
+            TableCell::new().add_paragraph(noted),
+            TableCell::new().add_paragraph(Paragraph::new().add_run(Run::new().add_text("742"))),
+        ]),
+    ]));
+    let doc = TempDocx::new("table-note", docx).load();
+    let table = doc
+        .elements
+        .iter()
+        .find_map(|e| match e {
+            DocumentElement::Table { table } => Some(table),
+            _ => None,
+        })
+        .expect("table");
+    let cell = &table.rows[0][0];
+    assert_eq!(cell.content, "Kwagunt Formation¹");
+    assert_eq!(cell.marks.len(), 1);
+    assert_eq!((cell.marks[0].start, cell.marks[0].len), (17, 1));
+    assert_eq!(cell.marks[0].meta.note, Some(0));
+
+    let layout = DocLayout::build(&doc, 80, &LayoutOptions::default());
+    let note = layout
+        .anchors
+        .iter()
+        .find(|a| a.kind == AnchorKind::Note)
+        .expect("a note anchor in the table");
+    assert_eq!(note.id, 0);
+    assert_eq!(note.start, note.end);
+    let row = &layout.blocks[note.start.block];
+    assert_eq!(row.text.chars().nth(note.start.ch), Some('¹'));
 }
 
 fn plain(text: &str) -> FormattedRun {

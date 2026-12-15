@@ -265,7 +265,11 @@ impl Builder<'_> {
 
     /// Record the anchors of `runs`, the text of `block`.
     fn anchors(&mut self, block: usize, runs: &[FormattedRun]) {
-        let mut ch = 0;
+        self.anchors_from(block, 0, runs);
+    }
+
+    /// Anchors for `runs` whose text starts at character `ch` of the block.
+    fn anchors_from(&mut self, block: usize, mut ch: usize, runs: &[FormattedRun]) {
         for run in runs {
             let len = run.text.chars().count();
             if len == 0 {
@@ -487,6 +491,9 @@ impl Builder<'_> {
             if i + 1 < cells.len() && x <= self.width as usize {
                 lb.push("│", Style::default(), None);
             }
+            if !cell.marks.is_empty() {
+                self.anchors_from(block, offset, &cell_runs(cell));
+            }
             offset += cell.content.chars().count() + 1;
         }
         self.push(lb, LineKind::Text, Some(block));
@@ -660,6 +667,37 @@ fn truncate_to_width(s: &str, width: usize) -> (&str, bool) {
         end = i + g.len();
     }
     (&s[..end], width > 0)
+}
+
+/// A cell's content as runs: its marks, and plain text between them.
+fn cell_runs(cell: &TableCell) -> Vec<FormattedRun> {
+    let chars: Vec<char> = cell.content.chars().collect();
+    let piece = |from: usize, to: usize| {
+        chars[from.min(chars.len())..to.min(chars.len())]
+            .iter()
+            .collect::<String>()
+    };
+    let mut runs = Vec::new();
+    let mut at = 0;
+    for m in &cell.marks {
+        if m.start > at {
+            runs.push(FormattedRun {
+                text: piece(at, m.start),
+                ..FormattedRun::default()
+            });
+        }
+        let start = m.start.max(at);
+        let end = m.start + m.len;
+        if end > start {
+            runs.push(FormattedRun {
+                text: piece(start, end),
+                meta: m.meta.clone(),
+                ..FormattedRun::default()
+            });
+        }
+        at = at.max(end);
+    }
+    runs
 }
 
 #[cfg(test)]

@@ -64,6 +64,7 @@ fn cell(text: &str) -> TableCell {
         alignment: TextAlignment::Left,
         formatting: TextFormatting::default(),
         data_type: CellDataType::Text,
+        marks: Vec::new(),
     }
 }
 
