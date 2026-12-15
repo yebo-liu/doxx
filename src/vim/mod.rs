@@ -106,6 +106,76 @@ pub enum ReviewKind {
     Citation,
     /// A footnote or endnote reference (`n`).
     Note,
+    /// A figure, or a figure caption (`f`).
+    Figure,
+    /// A table, or a table caption (`t`).
+    Table,
+    /// A display equation (`e`).
+    Equation,
+    /// A hyperlink (`u`, for URL).
+    Link,
+}
+
+/// The lists the leader menu's pickers show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickKind {
+    Headings,
+    Figures,
+    Tables,
+    Equations,
+    Citations,
+    Comments,
+    Notes,
+    Links,
+    /// Citations naming works the reference list lacks.
+    Missing,
+    /// Every paragraph, matched against what is typed (grep).
+    Text,
+    /// The marks set with `m`.
+    Marks,
+}
+
+/// Markup, Final or Original, as the leader menu sets them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewMode {
+    Markup,
+    Final,
+    Original,
+}
+
+/// Settings the leader menu's `u` group switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiToggle {
+    Images,
+    Color,
+    TextWidth,
+    SmoothScroll,
+    WhichKey,
+    Highlight,
+}
+
+/// Formats the leader menu's `x` group writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportKind {
+    Markdown,
+    Text,
+    Json,
+    Csv,
+    Ansi,
+}
+
+/// Commands only the leader menu (`Space`) reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaderCmd {
+    Pick(PickKind),
+    SetReview(ReviewMode),
+    /// Open the review sidebar on the tab of this kind.
+    SidebarTab(ReviewKind),
+    Toggle(UiToggle),
+    /// Copy the full references of the citation under the cursor.
+    CopyReference,
+    /// Open the command line with `:w <name>.<ext>`.
+    Export(ExportKind),
 }
 
 /// `Ctrl-w` and the key after it: focus between the text and the sidebar.
@@ -249,6 +319,8 @@ pub enum Command {
     OpenInZotero,
     /// `Ctrl-w` commands.
     Window(WindowCmd),
+    /// What the leader menu (`Space`) runs.
+    Leader(LeaderCmd),
 }
 
 /// Fold commands. See `docs/superpowers/specs/2026-12-15-vim-plus-design.md`.
@@ -301,6 +373,10 @@ pub enum PendingKind {
     Yank,
     /// `Ctrl-w` waiting for its window command.
     Window,
+    /// `Space` (group `None`), or `Space` and a group key.
+    Leader {
+        group: Option<char>,
+    },
 }
 
 /// Result of feeding one key to the parser.

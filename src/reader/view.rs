@@ -205,6 +205,41 @@ impl ReaderState {
         self.clamp_view(l);
     }
 
+    /// Show `t` near the top of the screen without recording a jump: a
+    /// picker's preview. A position in a closed fold opens it; call again
+    /// once the layout shows it open (`refold` is set until then).
+    pub fn preview(&mut self, l: &DocLayout, t: TextPos) {
+        self.goto_text(l, t, false);
+        if !self.refold {
+            self.top = self.cursor.line.saturating_sub(self.so());
+            self.clamp_view(l);
+        }
+    }
+
+    /// Put the cursor at `cursor` with `top` the first line shown, as before
+    /// a picker's previews moved them.
+    pub fn restore_view(&mut self, l: &DocLayout, cursor: TextPos, top: TextPos) {
+        self.goto_text(l, cursor, false);
+        self.top = l.screen_pos(top).line.min(self.cursor.line);
+        self.clamp_view(l);
+    }
+
+    /// Put the cursor and top line back exactly, in the layout they were in.
+    pub fn restore_exact(&mut self, l: &DocLayout, cursor: Pos, top: usize) {
+        self.cursor = cursor;
+        self.want_col = cursor.col;
+        self.top = top;
+        self.clamp_view(l);
+    }
+
+    /// A picker's choice: go to `to`, the jump list remembering `from`,
+    /// where the cursor was before the previews moved it.
+    pub fn jump_from(&mut self, l: &DocLayout, from: TextPos, to: TextPos) {
+        self.cursor = l.screen_pos(from);
+        self.record_jump(l);
+        self.preview(l, to);
+    }
+
     /// Jump to a heading line and show it at the top (outline selection).
     pub fn goto_heading(&mut self, l: &DocLayout, line: usize) {
         self.record_jump(l);
@@ -313,7 +348,8 @@ impl ReaderState {
             | Command::OpenLink
             | Command::GotoTarget
             | Command::OpenInZotero
-            | Command::Window(_) => return Outcome::App(cmd),
+            | Command::Window(_)
+            | Command::Leader(_) => return Outcome::App(cmd),
             Command::Label { structural } if !l.is_empty() => {
                 return self.start_labels(l, structural)
             }
@@ -443,7 +479,8 @@ impl ReaderState {
             | Command::OpenLink
             | Command::GotoTarget
             | Command::OpenInZotero
-            | Command::Window(_) => Outcome::None,
+            | Command::Window(_)
+            | Command::Leader(_) => Outcome::None,
         }
     }
 

@@ -268,7 +268,7 @@ fn entry_lines(doc: &Document, l: &DocLayout, a: &Anchor, width: usize) -> Vec<L
 
 /// The text an anchor covers, on one line (the first block only when it
 /// spans several).
-fn anchor_text(l: &DocLayout, a: &Anchor) -> String {
+pub(super) fn anchor_text(l: &DocLayout, a: &Anchor) -> String {
     let Some(block) = l.blocks.get(a.start.block) else {
         return String::new();
     };
@@ -782,6 +782,7 @@ impl App {
             Command::Window(w) => self.window(w),
             Command::GotoTarget => self.goto_target(),
             Command::OpenInZotero => self.open_in_zotero(),
+            Command::Leader(cmd) => self.leader(cmd),
             _ => {}
         }
     }
@@ -818,6 +819,43 @@ impl App {
                 self.message = Some("No comments, changes, citations or notes".into());
             }
         }
+    }
+
+    /// Show the sidebar on `tab`; again on the same tab hides it.
+    pub(super) fn sidebar_on(&mut self, tab: Tab) {
+        if self.sidebar.as_ref().is_some_and(|s| s.tab == tab) {
+            self.sidebar = None;
+            return;
+        }
+        if count(&self.document, &self.layout, tab) == 0 {
+            self.message = Some(format!("No {} here", tab.name().to_lowercase()));
+            return;
+        }
+        let t = self.layout.text_pos(self.reader.cursor);
+        let anchors = self
+            .layout
+            .anchors
+            .iter()
+            .filter(|a| tab.takes(&self.document, a))
+            .copied();
+        self.sidebar = Some(Sidebar {
+            tab,
+            selected: current(anchors, t),
+            focused: false,
+            ctrl_w: false,
+            state: ListState::default(),
+        });
+    }
+
+    /// The full references of the works cited under the cursor.
+    pub(super) fn cited_references(&self) -> Vec<String> {
+        let t = self.layout.text_pos(self.reader.cursor);
+        review::at(&self.layout, t)
+            .iter()
+            .filter(|a| a.kind == AnchorKind::Citation)
+            .filter_map(|a| self.document.citations.get(a.id))
+            .flat_map(|c| c.items.iter().map(reference))
+            .collect()
     }
 
     fn window(&mut self, w: WindowCmd) {

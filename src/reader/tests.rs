@@ -1001,3 +1001,86 @@ fn yy_on_a_closed_fold_yanks_its_text() {
     let text = yanked(r.apply(&l, yank(YankTarget::Line)));
     assert_eq!(text, "One\n\nalpha\n\nbeta");
 }
+
+#[test]
+fn picker_previews_leave_the_jump_list_alone_and_its_choice_returns_with_ctrl_o() {
+    let (l, mut r) = fixture(60, 40, 10);
+    let at = |block| TextPos { block, ch: 0 };
+    r.goto_text(&l, at(5), false);
+    let (from, top) = (
+        l.text_pos(r.cursor),
+        l.text_pos(Pos {
+            line: r.top,
+            col: 0,
+        }),
+    );
+    // Previews show the place near the top and record nothing.
+    r.preview(&l, at(40));
+    assert_eq!(r.cursor.line, 80);
+    assert_eq!(r.top, 80 - 3);
+    r.preview(&l, at(30));
+    // Esc: back where the reader was.
+    r.restore_view(&l, from, top);
+    assert_eq!(l.text_pos(r.cursor), from);
+    assert_eq!(r.top, l.screen_pos(top).line);
+    r.apply(&l, Command::JumpOlder { count: None });
+    assert_eq!(l.text_pos(r.cursor), from, "no jump was recorded");
+    // Enter: the jump list remembers where the reader was, not the previews.
+    r.preview(&l, at(50));
+    r.jump_from(&l, from, at(30));
+    assert_eq!(l.text_pos(r.cursor), at(30));
+    r.apply(&l, Command::JumpOlder { count: None });
+    assert_eq!(l.text_pos(r.cursor), from);
+}
+
+#[test]
+fn bracket_f_t_and_e_move_between_figures_tables_and_equations() {
+    let image = || crate::document::DocumentElement::Image {
+        description: "map".into(),
+        width: None,
+        height: None,
+        relationship_id: None,
+        image_path: None,
+    };
+    let d = doc(vec![
+        para("Intro."),
+        image(),
+        para("Figure 1. A map."),
+        table(&[&["a", "b"], &["1", "2"]]),
+        para("Middle."),
+        image(),
+        crate::document::DocumentElement::Equation {
+            latex: "E = mc^2".into(),
+            fallback: String::new(),
+        },
+    ]);
+    let (l, mut r) = layout_of(d, 40, 20);
+    let jump = |r: &mut ReaderState, kind, forward| {
+        r.apply(&l, mv(Motion::Review { kind, forward }));
+        l.blocks[l.text_pos(r.cursor).block].kind
+    };
+    use crate::layout::BlockKind;
+    use crate::vim::ReviewKind as K;
+    assert_eq!(jump(&mut r, K::Figure, true), BlockKind::Figure);
+    assert_eq!(jump(&mut r, K::Table, true), BlockKind::TableRow);
+    assert_eq!(jump(&mut r, K::Figure, true), BlockKind::Figure);
+    assert_eq!(jump(&mut r, K::Equation, true), BlockKind::Equation);
+    assert_eq!(jump(&mut r, K::Figure, false), BlockKind::Figure);
+    r.apply(
+        &l,
+        mvn(
+            Motion::Review {
+                kind: K::Figure,
+                forward: false,
+            },
+            1,
+        ),
+    );
+    assert_eq!(
+        l.text_pos(r.cursor).block,
+        l.blocks
+            .iter()
+            .position(|b| b.kind == BlockKind::Figure)
+            .unwrap()
+    );
+}

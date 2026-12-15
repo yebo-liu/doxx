@@ -13,6 +13,9 @@ pub fn kinds(kind: ReviewKind) -> &'static [AnchorKind] {
         ReviewKind::Comment => &[AnchorKind::Comment],
         ReviewKind::Citation => &[AnchorKind::Citation],
         ReviewKind::Note => &[AnchorKind::Note],
+        ReviewKind::Link => &[AnchorKind::Link],
+        // Blocks, not anchors: see `super::targets`.
+        ReviewKind::Figure | ReviewKind::Table | ReviewKind::Equation => &[],
     }
 }
 
@@ -23,6 +26,10 @@ pub fn plural(kind: ReviewKind) -> &'static str {
         ReviewKind::Comment => "comments",
         ReviewKind::Citation => "citations",
         ReviewKind::Note => "notes",
+        ReviewKind::Figure => "figures",
+        ReviewKind::Table => "tables",
+        ReviewKind::Equation => "equations",
+        ReviewKind::Link => "links",
     }
 }
 
@@ -35,12 +42,23 @@ pub fn next(
     forward: bool,
     n: usize,
 ) -> Option<TextPos> {
+    let blocks = match kind {
+        ReviewKind::Figure => Some(super::targets::figures(l)),
+        ReviewKind::Table => Some(super::targets::tables(l)),
+        ReviewKind::Equation => Some(super::targets::equations(l)),
+        _ => None,
+    };
     let ks = kinds(kind);
-    let starts = l
-        .anchors
-        .iter()
-        .filter(|a| ks.contains(&a.kind))
-        .map(|a| a.start);
+    let starts: Vec<TextPos> = match blocks {
+        Some(targets) => targets.into_iter().map(|t| t.pos).collect(),
+        None => l
+            .anchors
+            .iter()
+            .filter(|a| ks.contains(&a.kind))
+            .map(|a| a.start)
+            .collect(),
+    };
+    let starts = starts.into_iter();
     let found: Vec<TextPos> = if forward {
         starts.filter(|&s| s > from).take(n.max(1)).collect()
     } else {

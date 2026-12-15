@@ -311,7 +311,7 @@ Three presets are built in:
 
 | Preset | Style |
 |--------|-------|
-| `vim` | The default. A cursor, vim motions with counts, search, marks, a jump list, visual selection and yank (see [Navigation](#navigation)) |
+| `vim` | The default. A cursor, vim motions with counts, search, marks, a jump list, visual selection and yank, and a `Space` leader menu (see [Navigation](#navigation)) |
 | `default` | Arrow keys + `j`/`k`, single-letter shortcuts |
 | `less` | Like `default`, plus half-page scroll, `g`/`G`, `b` for page up and `Space` for page down, `/` to search, `N` for previous match |
 
@@ -377,7 +377,7 @@ doxx remembers, per document, the cursor position, the marks `a`-`z`, closed fol
 
 ## Navigation
 
-With the `vim` preset (the default) doxx shows a cursor and reads like vim in normal mode. Most keys take a count (`5j`, `3}`, `2n`). Press `?` (or `F1`) in doxx for a cheat sheet of every key.
+With the `vim` preset (the default) doxx shows a cursor and reads like vim in normal mode. Most keys take a count (`5j`, `3}`, `2n`). Press `?` (or `F1`) in doxx for a cheat sheet of every key, and `Space` for the leader menu (below).
 
 | Keys | Action |
 |------|--------|
@@ -387,11 +387,12 @@ With the `vim` preset (the default) doxx shows a cursor and reads like vim in no
 | `f` `F` `t` `T` + char, `;` `,` | Find a character on the line, repeat |
 | `(` `)` / `{` `}` | Previous / next sentence, paragraph |
 | `[[` `]]` | Previous / next heading |
+| `]f` `[f`, `]t` `[t`, `]e` `[e`, `]u` `[u` | Next / previous figure, table, display equation, link (`3]f` skips three). Without pictures in the file, `]f` stops at figure captions, as in a manuscript that lists them at the end |
 | `gg` `G`, `42G`, `50%` | Start, end, line 42, halfway |
 | `H` `M` `L` | Top, middle, bottom of the window |
 | `Ctrl-e` `Ctrl-y` | Scroll one line |
 | `d` `u`, `Ctrl-d` `Ctrl-u` | Half page down / up |
-| `Space` `Ctrl-f` `PageDown`, `Ctrl-b` `PageUp` | Page down / up |
+| `Ctrl-f` `PageDown`, `Ctrl-b` `PageUp` | Page down / up |
 | `zz` `zt` `zb` | Put the cursor line in the middle, at the top, at the bottom |
 | `/` | Search (smartcase; `Up`/`Down` recall earlier searches; `N` goes backward) |
 | `n` `N`, `*` `#` | Next / previous match, search for the word under the cursor |
@@ -414,6 +415,7 @@ With the `vim` preset (the default) doxx shows a cursor and reads like vim in no
 | `gz` | Show the cited work in Zotero (see below) |
 | `R` | Review sidebar: comments, changes, citations and notes, following the cursor (`Ctrl-w w` to focus it, then `j`/`k`, `Enter`, `h`/`l` for tabs, `K`, `Esc`) |
 | `o` | Outline (`j`/`k` and `Enter` to jump, `o` or `Esc` to close) |
+| `Space` | Leader menu (see below) |
 | `?` `F1` | Cheat sheet of every key (`j`/`k` scroll it on a short screen) |
 | `q` | Quit |
 
@@ -425,7 +427,29 @@ Yanked text goes to the system clipboard, or through the terminal (OSC 52) over 
 
 Citations typed as text, as in a manuscript whose reference-manager fields were converted to plain text, work too: when the document has a reference list (under a "References" heading), `(Smith et al., 2020; Jones and Lee, 2019a)` and `Smith et al. (2020)` are linked to its entries. A work the list lacks is shown as "not found in the reference list", which makes missing or mistyped references easy to spot with `]r` and the sidebar.
 
-A closed section shows its heading and `⋯ N lines`. Searching, jumping to a mark or choosing a heading in the outline opens the sections it lands in. After a prefix key such as `g`, `z`, `[`, `m`, `'` or `y`, a short pause lists what can follow (marks show their line).
+A closed section shows its heading and `⋯ N lines`. Searching, jumping to a mark or choosing a heading in the outline opens the sections it lands in. After a prefix key such as `Space`, `g`, `z`, `[`, `m`, `'` or `y`, a short pause lists what can follow (marks show their line).
+
+**Leader menu.** `Space` opens a menu, as in LazyVim; after a short pause a panel lists what can follow. `Space` no longer pages down in the `vim` preset (`Ctrl-f`, `PageDown` and `Ctrl-d` do); the `default` and `less` presets are unchanged.
+
+| Keys | Action |
+|------|--------|
+| `Space Space` | Find a heading |
+| `Space /` | Grep the text: type words, the list shows the matching paragraphs with the matches highlighted, `Enter` goes to the first match (`/` is still plain search) |
+| `Space :` | Command line |
+| `Space e`, `Space o` | Review sidebar, outline |
+| `Space ?` | Cheat sheet of every key |
+| `Space s` + key | Lists: `s` headings, `f` figures, `t` tables, `e` equations, `c` citations, `a` comments, `n` notes, `l` links, `g` grep the text (as `Space /`), `m` marks, `w` search for the word under the cursor, `k` keys |
+| `Space z` + key | Zotero and citations: `z` show the cited work in Zotero (`gz`), `o` open the DOI or link (`gx`), `d` reference-list entry (`gd`), `k` full references (`K`), `y` copy the references, `c` all citations, `m` citations missing from the reference list |
+| `Space r` + key | Review: `r` cycle Markup, Final, Original, `m` Markup, `f` Final, `o` Original, `s` sidebar, `c` `a` `n` sidebar on changes, comments, notes |
+| `Space u` + key | Toggles: `w` text width (full or capped), `i` pictures, `c` colour, `h` search highlights, `s` smooth scrolling, `k` which-key panel |
+| `Space y` + key | Yank: `y` line, `p` paragraph, `r` the citation's references, `d` whole document |
+| `Space w` + key | Windows: `w` other, `h` text, `l` sidebar, `p` previous |
+| `Space x` + key | Export: `m` Markdown, `t` text, `j` JSON, `c` CSV, `a` ANSI. Opens the command line with `:w <name>.<ext>` filled in; edit it and press `Enter` |
+| `Space q q` | Quit |
+
+The lists (`Space Space`, `Space /`, `Space s` …, `Space z c`, `Space z m`) open along the bottom of the screen, on the entry nearest the cursor. Type to filter (case-insensitive; every word must match); `Backspace` deletes a character, `Ctrl-w` a word. `Up`/`Down`, `Ctrl-n`/`Ctrl-p`, `Ctrl-j`/`Ctrl-k` and `Tab`/`Shift-Tab` move, `Ctrl-d`/`Ctrl-u` half a page, `PageUp`/`PageDown` a page, and the document above shows the selected entry. `Enter` goes there (`Ctrl-o` comes back); `Esc` or `Ctrl-c` closes the list and returns to where you were.
+
+Why `Space`: chxuan's [vimplus](https://github.com/chxuan/vimplus) uses `,` as its leader; doxx follows LazyVim instead (`Space Space`, `Space s` to search, `Space u` for toggles, `Space q q`).
 
 **Command line.** `:` takes vim's commands where they make sense for reading; `Tab` completes and `Up`/`Down` recall earlier commands.
 

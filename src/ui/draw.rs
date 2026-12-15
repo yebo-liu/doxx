@@ -79,6 +79,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         app.draw_popup(f, app.text_area);
     }
 
+    if app.picker.is_some() {
+        app.draw_picker(f, rows[0]);
+    }
+
     if app.show_help {
         draw_help(f, app);
     }
@@ -138,7 +142,7 @@ fn draw_document(f: &mut Frame, area: Rect, app: &mut App) {
     );
 
     let c = app.reader.cursor;
-    let typing = app.reader.mode == Mode::Prompt || app.cmdline.is_some();
+    let typing = app.reader.mode == Mode::Prompt || app.cmdline.is_some() || app.picker.is_some();
     if app.anim.is_none() && !app.show_help && !typing && c.line >= top {
         let row = c.line - top;
         if row < text.height as usize && c.col < text.width {
@@ -170,6 +174,7 @@ fn draw_outline(f: &mut Frame, area: Rect, app: &mut App) {
 
 fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     let (badge, badge_bg) = match (app.view, app.reader.mode) {
+        _ if app.picker.is_some() => (" PICK ", Color::Cyan),
         (View::Outline, _) => (" OUTLINE ", Color::Green),
         (
             _,
@@ -290,9 +295,13 @@ const VIM_HELP: &[(&str, &str)] = &[
         "h j k l   w b e ge   W B E gE   0 ^ $   f F t T ; ,",
     ),
     ("", "( ) sentence   { } paragraph   [[ ]] heading"),
+    (
+        "",
+        "]f [f figure   ]t [t table   ]e [e equation   ]u [u link",
+    ),
     ("", "gg G   42G   50%   H M L"),
     ("Scroll", "Ctrl-e Ctrl-y line   d u Ctrl-d Ctrl-u half page"),
-    ("", "Space Ctrl-f Ctrl-b PgDn PgUp page   zz zt zb"),
+    ("", "Ctrl-f Ctrl-b PgDn PgUp page   zz zt zb"),
     (
         "Search",
         "/ search   n N next/previous   * # word   Esc clears",
@@ -334,6 +343,22 @@ const VIM_HELP: &[(&str, &str)] = &[
     (
         "",
         "In a citation's K: j/k choose, Enter open, z Zotero, d entry, y copy",
+    ),
+    (
+        "Leader",
+        "Space, then:   Space headings   / grep   : command   q q quit",
+    ),
+    (
+        "",
+        "e sidebar   o outline   groups (a panel lists their keys):",
+    ),
+    (
+        "",
+        "s lists  z Zotero  r review  u toggles  y yank  w windows  x export",
+    ),
+    (
+        "Lists",
+        "type to filter   Ctrl-n Ctrl-p Up Down move   Enter go   Esc back",
     ),
     (
         "Other",

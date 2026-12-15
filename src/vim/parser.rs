@@ -9,8 +9,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{
-    Command, Feed, FindKind, Fold, Motion, PendingKind, ReviewKind, Scroll, TextObject, VisualKind,
-    WindowCmd, YankTarget,
+    Command, ExportKind, Feed, FindKind, Fold, LeaderCmd, Motion, PendingKind, PickKind,
+    ReviewKind, ReviewMode, Scroll, TextObject, UiToggle, VisualKind, WindowCmd, YankTarget,
 };
 
 /// A key that waits for one more key.
@@ -34,6 +34,8 @@ enum Prefix {
     Object { around: bool },
     /// `Ctrl-w`: `w`, `h`, `l`, `p`.
     Window,
+    /// `Space`, then a command or a group key (`s`, `z`, `r`, ...), then a command.
+    Leader(Option<char>),
 }
 
 impl Prefix {
@@ -56,6 +58,7 @@ impl Prefix {
             Prefix::Find(_) => PendingKind::Find,
             Prefix::Object { around } => PendingKind::Object { around },
             Prefix::Window => PendingKind::Window,
+            Prefix::Leader(group) => PendingKind::Leader { group },
         }
     }
 }
@@ -141,7 +144,7 @@ impl VimParser {
             return self.finish(Command::Escape);
         }
         if let Key::Char(c) = key {
-            self.keys.push(c);
+            self.keys.push(if c == ' ' { '␣' } else { c });
         }
         let action = match self.prefix.take() {
             Some(prefix) => complete(prefix, key),
@@ -312,7 +315,8 @@ fn lookup(key: Key, count: Option<usize>, visual: bool, yanking: bool) -> Option
 
             'd' => Sc(Scroll::HalfDown),
             'u' => Sc(Scroll::HalfUp),
-            ' ' => Sc(Scroll::PageDown),
+            // The leader key, as in LazyVim: a menu of commands.
+            ' ' => Pre(Prefix::Leader(None)),
 
             '/' => Cmd(Command::StartSearch { forward: true }),
             // `?` is help here, not vim's backward search: `/` then `N`
@@ -396,15 +400,22 @@ fn complete(prefix: Prefix, key: Key) -> Option<Action> {
         (Prefix::BigZ, 'Z' | 'Q') => Cmd(Command::Quit),
         (Prefix::Bracket { forward: false }, '[') => Mv(Motion::SectionBack),
         (Prefix::Bracket { forward: true }, ']') => Mv(Motion::SectionFwd),
-        (Prefix::Bracket { forward }, 'c' | 'a' | 'r' | 'n') => Mv(Motion::Review {
-            kind: match c {
-                'c' => ReviewKind::Change,
-                'a' => ReviewKind::Comment,
-                'r' => ReviewKind::Citation,
-                _ => ReviewKind::Note,
-            },
-            forward,
-        }),
+        (Prefix::Bracket { forward }, 'c' | 'a' | 'r' | 'n' | 'f' | 't' | 'e' | 'u') => {
+            Mv(Motion::Review {
+                kind: match c {
+                    'c' => ReviewKind::Change,
+                    'a' => ReviewKind::Comment,
+                    'r' => ReviewKind::Citation,
+                    'n' => ReviewKind::Note,
+                    'f' => ReviewKind::Figure,
+                    't' => ReviewKind::Table,
+                    'e' => ReviewKind::Equation,
+                    _ => ReviewKind::Link,
+                },
+                forward,
+            })
+        }
+        (Prefix::Leader(group), c) => return leader(group, c),
         (Prefix::Window, 'w') => Cmd(Command::Window(WindowCmd::Next)),
         (Prefix::Window, 'h') => Cmd(Command::Window(WindowCmd::Left)),
         (Prefix::Window, 'l') => Cmd(Command::Window(WindowCmd::Right)),
@@ -418,6 +429,90 @@ fn complete(prefix: Prefix, key: Key) -> Option<Action> {
         (Prefix::Object { around }, 'W') => Obj(TextObject::Word { around, big: true }),
         (Prefix::Object { around }, 's') => Obj(TextObject::Sentence { around }),
         (Prefix::Object { around }, 'p') => Obj(TextObject::Paragraph { around }),
+        _ => return None,
+    };
+    Some(action)
+}
+
+/// `Space` (then `group`) and `c`: a group, or a command.
+fn leader(group: Option<char>, c: char) -> Option<Action> {
+    use Action::{Command as Cmd, Prefix as Pre};
+    use LeaderCmd as L;
+
+    let pick = |k| Cmd(Command::Leader(L::Pick(k)));
+    let run = |cmd| Cmd(Command::Leader(cmd));
+    let action = match (group, c) {
+        (None, ' ') => pick(PickKind::Headings),
+        (None, '/') => pick(PickKind::Text),
+        (None, ':') => Cmd(Command::CommandLine),
+        (None, '?') => Cmd(Command::ToggleHelp),
+        (None, 'e') => Cmd(Command::ToggleSidebar),
+        (None, 'o') => Cmd(Command::ToggleOutline),
+        (None, 's' | 'z' | 'r' | 'u' | 'y' | 'w' | 'x' | 'q') => Pre(Prefix::Leader(Some(c))),
+
+        (Some('s'), 's') => pick(PickKind::Headings),
+        (Some('s'), 'f') => pick(PickKind::Figures),
+        (Some('s'), 't') => pick(PickKind::Tables),
+        (Some('s'), 'e') => pick(PickKind::Equations),
+        (Some('s'), 'c') => pick(PickKind::Citations),
+        (Some('s'), 'a') => pick(PickKind::Comments),
+        (Some('s'), 'n') => pick(PickKind::Notes),
+        (Some('s'), 'l') => pick(PickKind::Links),
+        (Some('s'), 'm') => pick(PickKind::Marks),
+        (Some('s'), 'g') => pick(PickKind::Text),
+        (Some('s'), 'w') => Cmd(Command::SearchWord {
+            forward: true,
+            count: None,
+        }),
+        (Some('s'), 'k') => Cmd(Command::ToggleHelp),
+
+        (Some('z'), 'z') => Cmd(Command::OpenInZotero),
+        (Some('z'), 'o') => Cmd(Command::OpenLink),
+        (Some('z'), 'd') => Cmd(Command::GotoTarget),
+        (Some('z'), 'k') => Cmd(Command::Popup),
+        (Some('z'), 'y') => run(L::CopyReference),
+        (Some('z'), 'm') => pick(PickKind::Missing),
+        (Some('z'), 'c') => pick(PickKind::Citations),
+
+        (Some('r'), 'r') => Cmd(Command::CycleReview),
+        (Some('r'), 'm') => run(L::SetReview(ReviewMode::Markup)),
+        (Some('r'), 'f') => run(L::SetReview(ReviewMode::Final)),
+        (Some('r'), 'o') => run(L::SetReview(ReviewMode::Original)),
+        (Some('r'), 's') => Cmd(Command::ToggleSidebar),
+        (Some('r'), 'c') => run(L::SidebarTab(ReviewKind::Change)),
+        (Some('r'), 'a') => run(L::SidebarTab(ReviewKind::Comment)),
+        (Some('r'), 'n') => run(L::SidebarTab(ReviewKind::Note)),
+
+        (Some('u'), 'i') => run(L::Toggle(UiToggle::Images)),
+        (Some('u'), 'c') => run(L::Toggle(UiToggle::Color)),
+        (Some('u'), 'w') => run(L::Toggle(UiToggle::TextWidth)),
+        (Some('u'), 's') => run(L::Toggle(UiToggle::SmoothScroll)),
+        (Some('u'), 'k') => run(L::Toggle(UiToggle::WhichKey)),
+        (Some('u'), 'h') => run(L::Toggle(UiToggle::Highlight)),
+
+        (Some('y'), 'y') => Cmd(Command::Yank {
+            target: YankTarget::Line,
+            count: None,
+        }),
+        (Some('y'), 'p') => Cmd(Command::Yank {
+            target: YankTarget::Object(TextObject::Paragraph { around: false }),
+            count: None,
+        }),
+        (Some('y'), 'd') => Cmd(Command::CopyDocument),
+        (Some('y'), 'r') => run(L::CopyReference),
+
+        (Some('w'), 'w') => Cmd(Command::Window(WindowCmd::Next)),
+        (Some('w'), 'h') => Cmd(Command::Window(WindowCmd::Left)),
+        (Some('w'), 'l') => Cmd(Command::Window(WindowCmd::Right)),
+        (Some('w'), 'p') => Cmd(Command::Window(WindowCmd::Previous)),
+
+        (Some('x'), 'm') => run(L::Export(ExportKind::Markdown)),
+        (Some('x'), 't') => run(L::Export(ExportKind::Text)),
+        (Some('x'), 'j') => run(L::Export(ExportKind::Json)),
+        (Some('x'), 'c') => run(L::Export(ExportKind::Csv)),
+        (Some('x'), 'a') => run(L::Export(ExportKind::Ansi)),
+
+        (Some('q'), 'q') => Cmd(Command::Quit),
         _ => return None,
     };
     Some(action)
@@ -897,11 +992,54 @@ mod tests {
     }
 
     #[test]
+    fn space_is_the_leader() {
+        use crate::vim::{LeaderCmd, PickKind};
+        assert_eq!(last(" "), Feed::Pending("␣".into()));
+        assert_eq!(
+            last("  "),
+            cmd(Command::Leader(LeaderCmd::Pick(PickKind::Headings)))
+        );
+        assert_eq!(last(" s"), Feed::Pending("␣s".into()));
+        assert_eq!(
+            last(" sf"),
+            cmd(Command::Leader(LeaderCmd::Pick(PickKind::Figures)))
+        );
+        assert_eq!(last(" zz"), cmd(Command::OpenInZotero));
+        assert_eq!(last(" zd"), cmd(Command::GotoTarget));
+        assert_eq!(last(" qq"), cmd(Command::Quit));
+        assert_eq!(last(" !"), Feed::Ignored);
+        assert_eq!(last(" s!"), Feed::Ignored);
+        // Counts and a pending yank do not carry into the menu.
+        assert_eq!(last("y "), Feed::Ignored);
+    }
+
+    #[test]
+    fn brackets_jump_to_figures_tables_equations_and_links() {
+        for (c, kind) in [
+            ('f', ReviewKind::Figure),
+            ('t', ReviewKind::Table),
+            ('e', ReviewKind::Equation),
+            ('u', ReviewKind::Link),
+        ] {
+            let motion = Motion::Review {
+                kind,
+                forward: true,
+            };
+            assert_eq!(last(&format!("]{c}")), mv(motion, None));
+            assert_eq!(last(&format!("2]{c}")), mv(motion, Some(2)));
+            let back = Motion::Review {
+                kind,
+                forward: false,
+            };
+            assert_eq!(last(&format!("[{c}")), mv(back, None));
+        }
+    }
+
+    #[test]
     fn scrolls() {
         assert_eq!(last("d"), sc(Scroll::HalfDown, None));
         assert_eq!(last("3d"), sc(Scroll::HalfDown, Some(3)));
         assert_eq!(last("u"), sc(Scroll::HalfUp, None));
-        assert_eq!(last(" "), sc(Scroll::PageDown, None));
         assert_eq!(last("zz"), sc(Scroll::CursorCenter, None));
         assert_eq!(last("zt"), sc(Scroll::CursorTop, None));
         assert_eq!(last("zb"), sc(Scroll::CursorBottom, None));

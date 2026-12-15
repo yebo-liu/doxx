@@ -5,6 +5,7 @@ mod command;
 mod draw;
 mod figures;
 mod noninteractive;
+mod picker;
 mod review;
 
 use std::collections::HashMap;
@@ -82,6 +83,8 @@ pub struct App {
     /// Where the sidebar was drawn last.
     sidebar_area: Rect,
     popup: Option<Popup>,
+    /// A leader-menu list (`Space s f`, ...).
+    picker: Option<picker::Picker>,
     layout: DocLayout,
     /// (text width, text height) the layout was built for.
     layout_key: (u16, u16),
@@ -103,6 +106,8 @@ pub struct App {
     pending: String,
     color: bool,
     max_width: Option<u16>,
+    /// The text width before `Space u w` made it full, to go back to.
+    full_width_from: Option<u16>,
     smooth_scroll: bool,
     anim: Option<Animation>,
     figures: Figures,
@@ -161,6 +166,7 @@ impl App {
             pending: String::new(),
             color: cli.color,
             max_width: config.display.max_width.filter(|w| *w > 0),
+            full_width_from: None,
             smooth_scroll: config.display.smooth_scroll(),
             anim: None,
             images: cli.images,
@@ -184,6 +190,7 @@ impl App {
             sidebar: None,
             sidebar_area: Rect::default(),
             popup: None,
+            picker: None,
             review: config.display.review(),
             document: review::derive(&document, config.display.review()),
             source: document,
@@ -370,6 +377,10 @@ impl App {
         if self.panel.take().is_some() {
             return false;
         }
+        if self.picker.is_some() {
+            self.picker_key(key);
+            return false;
+        }
         if self.popup.is_some() {
             self.popup_key(key);
             return false;
@@ -515,7 +526,7 @@ impl App {
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
         self.anim = None;
-        if self.cmdline.is_some() || self.reader.mode == Mode::Label {
+        if self.cmdline.is_some() || self.reader.mode == Mode::Label || self.picker.is_some() {
             return;
         }
         match (self.view, mouse.kind) {

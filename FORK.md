@@ -27,6 +27,9 @@ Remotes: `origin` = github.com/yebo-liu/doxx, `upstream` = github.com/bgreenwell
 | Heading styles | Styles based on a Heading style, with an outline level, or named "heading N" are headings | none |
 | `.doc` files | Converted to `.docx` with LibreOffice (else macOS `textutil`), in a temp folder | `DOXX_SOFFICE` |
 | `?` help | `?` opens the cheat sheet (scrolls on short screens); `/` + `N` searches backward | none |
+| Leader menu | `Space` menu after LazyVim: `Space Space` headings, `Space /` grep, groups `s` lists, `z` Zotero, `r` review, `u` toggles, `y` yank, `w` windows, `x` export, `q q` quit. `Space` no longer pages down in `vim` | none |
+| Pickers | Lists along the bottom (Telescope ivy): type to filter, the document previews the entry, `Enter` goes, `Esc` returns | none |
+| More jumps | `]f` `[f` figures (or their captions), `]t` `[t` tables, `]e` `[e` equations, `]u` `[u` links | none |
 | Vim plus | Folds (`zc` `zo` `za` `zM` `zR`...), jump labels (`s`, `S`), which-key panel, `:` command line (`:set`, `:w`, `:marks`...) | `which_key = true`, `which_key_delay = 400` |
 | Reading core | Vim reader: screen-line layout with a cursor, motions, counts, search, marks, jumps, visual yank, smooth paging, cropped figures, saved position. `vim` is the default preset | `scrolloff = 5`, `smooth_scroll = true`, `restore_position = true` |
 | Outline navigation | `j`/`k`, `d`/`u`, `gg`/`G` move the outline selection (upstream scrolled the hidden page, so only the mouse worked); opens at the current section; `o` again closes it | none |

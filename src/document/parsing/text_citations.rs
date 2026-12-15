@@ -33,6 +33,9 @@ pub(crate) fn is_reference_heading(text: &str) -> bool {
 }
 
 /// A family name: capitalised, with particles (`van Hunen`, `de la Rosa`).
+/// Ends the reference of a typed citation whose work the reference list lacks.
+pub const NOT_FOUND: &str = "(not found in the reference list)";
+
 const NAME: &str = r"(?:(?:[Vv]an|[Vv]on|[Dd]e|[Dd]er|[Dd]en|[Dd]u|[Dd]a|[Dd]i|[Dd]el|[Dd]os|[Ll]e|[Ll]a)\s+)*\p{Lu}[\p{L}'’\-]*\p{L}";
 const YEAR: &str = r"(?:1[6-9]|20)\d\d[a-z]?";
 
@@ -223,10 +226,7 @@ fn items(entries: &[Entry], named: &[(Cited, Vec<String>)]) -> (Vec<CitedItem>, 
                 None => out.push(CitedItem {
                     authors: vec![cited.first.clone()],
                     year: Some(year.clone()),
-                    reference: Some(format!(
-                        "{}, {year} (not found in the reference list)",
-                        cited.written
-                    )),
+                    reference: Some(format!("{}, {year} {NOT_FOUND}", cited.written)),
                     ..CitedItem::default()
                 }),
             }

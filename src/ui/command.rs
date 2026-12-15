@@ -11,7 +11,9 @@ use crate::export::{format_as_csv, format_as_markdown, format_as_text};
 use crate::reader::Outcome;
 use crate::vim::ex::{self, Ex, LineSpec, OptKind, SetArg, OPTIONS};
 use crate::vim::line_edit::{Edit, LineEdit};
-use crate::vim::{Command, Fold, Motion, YankTarget};
+use crate::vim::{
+    Command, ExportKind, Fold, LeaderCmd, Motion, ReviewKind, ReviewMode, UiToggle, YankTarget,
+};
 use crate::widgets::Panel;
 use crate::ColorDepth;
 
@@ -153,6 +155,96 @@ impl App {
     pub(super) fn error(&mut self, e: String) {
         self.message = Some(e);
         self.message_is_error = true;
+    }
+
+    /// A command from the leader menu (`Space`).
+    pub(super) fn leader(&mut self, cmd: LeaderCmd) {
+        use super::review::Tab;
+        use crate::document::view::ViewMode;
+        match cmd {
+            LeaderCmd::Pick(kind) => self.open_picker(kind),
+            LeaderCmd::SetReview(mode) => {
+                let mode = match mode {
+                    ReviewMode::Markup => ViewMode::Markup,
+                    ReviewMode::Final => ViewMode::Final,
+                    ReviewMode::Original => ViewMode::Original,
+                };
+                self.set_review(mode);
+                self.message = Some(format!("Review: {}", super::review::mode_name(mode)));
+            }
+            LeaderCmd::SidebarTab(kind) => self.sidebar_on(match kind {
+                ReviewKind::Change => Tab::Changes,
+                ReviewKind::Comment => Tab::Comments,
+                ReviewKind::Note => Tab::Notes,
+                _ => Tab::Citations,
+            }),
+            LeaderCmd::Toggle(toggle) => self.toggle(toggle),
+            LeaderCmd::CopyReference => {
+                let refs = self.cited_references();
+                if refs.is_empty() {
+                    self.message = Some("No citation here".into());
+                    return;
+                }
+                self.message = Some(match self.copy(&refs.join("\n")) {
+                    Ok(()) if refs.len() == 1 => "Copied the reference".into(),
+                    Ok(()) => format!("Copied {} references", refs.len()),
+                    Err(e) => e,
+                });
+            }
+            LeaderCmd::Export(kind) => {
+                let ext = match kind {
+                    ExportKind::Markdown => "md",
+                    ExportKind::Text => "txt",
+                    ExportKind::Json => "json",
+                    ExportKind::Csv => "csv",
+                    ExportKind::Ansi => "ansi",
+                };
+                let stem = Path::new(&self.document.metadata.file_path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("document");
+                let mut c = CmdLine::default();
+                c.edit.text = format!("w {stem}.{ext}");
+                self.cmdline = Some(c);
+            }
+        }
+    }
+
+    /// The leader menu's `u` group: switch a setting and say how it is now.
+    fn toggle(&mut self, toggle: UiToggle) {
+        let (name, on) = match toggle {
+            UiToggle::TextWidth => {
+                match self.max_width.take() {
+                    Some(w) => self.full_width_from = Some(w),
+                    None => self.max_width = Some(self.full_width_from.unwrap_or(100)),
+                }
+                self.relayout_needed = true;
+                let state = match self.max_width {
+                    Some(w) => format!("Text width: {w} columns"),
+                    None => "Text width: full".into(),
+                };
+                self.message = Some(state);
+                return;
+            }
+            UiToggle::Highlight => {
+                self.reader.highlight = !self.reader.highlight;
+                ("Search highlights", self.reader.highlight)
+            }
+            UiToggle::Images => ("Pictures", self.flip("images")),
+            UiToggle::Color => ("Colour", self.flip("color")),
+            UiToggle::SmoothScroll => ("Smooth scrolling", self.flip("smoothscroll")),
+            UiToggle::WhichKey => ("Which-key popup", self.flip("whichkey")),
+        };
+        self.message = Some(format!("{name} {}", if on { "on" } else { "off" }));
+    }
+
+    /// Switch a boolean option; its new value.
+    fn flip(&mut self, name: &str) -> bool {
+        let on = !self.get_bool(name);
+        if let Err(e) = self.set_bool(name, on) {
+            self.error(e);
+        }
+        self.get_bool(name)
     }
 
     fn set_options(&mut self, args: Vec<SetArg>) {

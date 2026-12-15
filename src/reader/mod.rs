@@ -10,6 +10,7 @@ pub mod marks;
 pub mod review;
 pub mod search;
 mod select;
+pub mod targets;
 pub mod text;
 mod view;
 

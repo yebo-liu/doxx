@@ -121,6 +121,16 @@ pub struct CitedItem {
     pub reference: Option<String>,
 }
 
+impl CitedItem {
+    /// A work cited in the text that the reference list lacks.
+    pub fn is_missing(&self) -> bool {
+        use super::parsing::text_citations::NOT_FOUND;
+        self.reference
+            .as_deref()
+            .is_some_and(|r| r.ends_with(NOT_FOUND))
+    }
+}
+
 /// A tracked change.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Revision {
