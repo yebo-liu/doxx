@@ -776,7 +776,7 @@ mod tests {
     fn w_crosses_wrapped_lines_and_blocks() {
         let l = lay(vec![para("one two three four"), para("five")], 9);
         let texts: Vec<String> = l.lines.iter().map(line_text).collect();
-        assert_eq!(texts, vec!["one two ", "three ", "four", "", "five", ""]);
+        assert_eq!(texts, vec!["one two ", "three ", "four", "", "five"]);
         let mut pos = p(0, 0);
         let mut seen = Vec::new();
         for _ in 0..4 {
@@ -830,7 +830,7 @@ mod tests {
     fn word_split_across_lines_stays_one_word() {
         let l = lay(vec![para("abcdefghijkl mn")], 5);
         let texts: Vec<String> = l.lines.iter().map(line_text).collect();
-        assert_eq!(texts, vec!["abcde", "fghij", "kl mn", ""]);
+        assert_eq!(texts, vec!["abcde", "fghij", "kl mn"]);
         assert_eq!(word_fwd(&l, p(0, 0), false, 1), p(2, 3));
         assert_eq!(word_end(&l, p(0, 0), false, 1), p(2, 1));
         assert_eq!(word_back(&l, p(2, 1), false, 1), p(0, 0));
@@ -870,8 +870,8 @@ mod tests {
         assert_eq!(word_fwd(&l, p(1, 0), false, 1), p(2, 0));
         assert_eq!(word_back(&l, p(1, 0), false, 1), p(0, 4));
         assert_eq!(word_end_back(&l, p(1, 0), false, 1), p(0, 8));
-        // Nothing after the last line: stay.
-        assert_eq!(word_fwd(&l, p(3, 0), false, 1), p(3, 0));
+        // Nothing after the last word: stay.
+        assert_eq!(word_fwd(&l, p(2, 3), false, 1), p(2, 3));
     }
 
     #[test]
@@ -1003,7 +1003,7 @@ mod tests {
         assert_eq!(para_fwd(&l, p(2, 0), 1), p(7, 0));
         assert_eq!(para_fwd(&l, p(4, 0), 1), p(7, 0));
         assert_eq!(para_fwd(&l, p(0, 0), 2), p(7, 0));
-        assert_eq!(para_fwd(&l, p(7, 0), 1), p(8, 0));
+        assert_eq!(para_fwd(&l, p(7, 0), 1), p(7, 0));
         assert_eq!(para_back(&l, p(7, 0), 1), p(2, 0));
         assert_eq!(para_back(&l, p(5, 0), 1), p(2, 0));
         assert_eq!(para_back(&l, p(2, 0), 1), p(0, 0));
@@ -1016,7 +1016,7 @@ mod tests {
         let texts: Vec<String> = l.lines.iter().map(line_text).collect();
         assert_eq!(
             texts,
-            vec!["first", "", "one two ", "three ", "four five", "six", ""]
+            vec!["first", "", "one two ", "three ", "four five", "six"]
         );
         let start = para_back(&l, p(4, 2), 1);
         assert_eq!(start, p(2, 0));
@@ -1049,11 +1049,11 @@ mod tests {
         assert_eq!(l.headings[1].line, 4);
         assert_eq!(section_fwd(&l, p(0, 0), 1), p(4, 0));
         assert_eq!(section_fwd(&l, p(2, 3), 1), p(4, 0));
-        assert_eq!(section_fwd(&l, p(4, 0), 1), p(7, 0));
-        assert_eq!(section_fwd(&l, p(0, 0), 2), p(7, 0));
-        assert_eq!(section_back(&l, p(7, 0), 1), p(4, 0));
+        assert_eq!(section_fwd(&l, p(4, 0), 1), p(6, 0));
+        assert_eq!(section_fwd(&l, p(0, 0), 2), p(6, 0));
+        assert_eq!(section_back(&l, p(6, 0), 1), p(4, 0));
         assert_eq!(section_back(&l, p(4, 5), 1), p(0, 0));
-        assert_eq!(section_back(&l, p(7, 0), 2), p(0, 0));
+        assert_eq!(section_back(&l, p(6, 0), 2), p(0, 0));
         assert_eq!(section_back(&l, p(0, 0), 1), p(0, 0));
     }
 

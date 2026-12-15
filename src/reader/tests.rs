@@ -567,3 +567,33 @@ fn empty_document_is_safe() {
     assert_eq!(r.apply(&l, Command::Quit), Outcome::Quit);
     let _ = TextPos::default();
 }
+
+#[test]
+fn first_non_blank_skips_markers_and_bullets() {
+    let d = doc(vec![heading(1, "Intro", None), list(&["point"], false)]);
+    let (l, mut r) = layout_of(d, 40, 10);
+    r.apply(&l, mv(Motion::FirstNonBlank));
+    assert_eq!(l.text_pos(r.cursor), TextPos { block: 0, ch: 0 });
+    r.goto_heading(&l, 0);
+    assert_eq!(l.text_pos(r.cursor), TextPos { block: 0, ch: 0 });
+    r.apply(&l, mv(Motion::Down));
+    r.apply(&l, mv(Motion::Down));
+    r.apply(&l, mv(Motion::FirstNonBlank));
+    assert_eq!(l.text_pos(r.cursor), TextPos { block: 1, ch: 0 });
+}
+
+#[test]
+fn section_and_paragraph_motions_land_on_text() {
+    let d = doc(vec![
+        para("intro"),
+        heading(1, "Methods", Some("2")),
+        list(&["step"], false),
+    ]);
+    let (l, mut r) = layout_of(d, 40, 10);
+    r.apply(&l, mv(Motion::SectionFwd));
+    assert_eq!(l.text_pos(r.cursor), TextPos { block: 1, ch: 0 });
+    r.apply(&l, mv(Motion::ParaFwd));
+    assert_eq!(l.text_pos(r.cursor), TextPos { block: 2, ch: 0 });
+    r.apply(&l, mv(Motion::ParaBack));
+    assert_eq!(l.text_pos(r.cursor), TextPos { block: 1, ch: 0 });
+}

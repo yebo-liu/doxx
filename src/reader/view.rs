@@ -151,6 +151,32 @@ impl ReaderState {
         self.clamp_view(l);
     }
 
+    /// Mouse click: put the cursor on the clicked cell.
+    pub fn click(&mut self, l: &DocLayout, p: Pos) {
+        if self.mode == Mode::Prompt || l.is_empty() {
+            return;
+        }
+        self.mode = Mode::Normal;
+        self.cursor = l.snap(p.line, p.col);
+        self.want_col = self.cursor.col;
+    }
+
+    /// Mouse drag: select from the cursor to the dragged-to cell.
+    pub fn drag(&mut self, l: &DocLayout, p: Pos) {
+        if self.mode == Mode::Prompt || l.is_empty() {
+            return;
+        }
+        if !matches!(self.mode, Mode::Visual { .. }) {
+            self.mode = Mode::Visual {
+                kind: VisualKind::Char,
+                anchor: self.cursor,
+            };
+        }
+        self.cursor = l.snap(p.line, p.col);
+        self.want_col = self.cursor.col;
+        self.clamp_view(l);
+    }
+
     fn record_jump(&mut self, l: &DocLayout) {
         let here = l.text_pos(self.cursor);
         self.marks.last_jump = Some(here);
@@ -408,10 +434,11 @@ impl ReaderState {
             }
             Motion::SentenceFwd => text::sentence_fwd(l, from, n),
             Motion::SentenceBack => text::sentence_back(l, from, n),
-            Motion::ParaFwd => text::para_fwd(l, from, n),
-            Motion::ParaBack => text::para_back(l, from, n),
-            Motion::SectionFwd => text::section_fwd(l, from, n),
-            Motion::SectionBack => text::section_back(l, from, n),
+            // Land on the text, not on a heading marker or bullet.
+            Motion::ParaFwd => first_non_blank(l, text::para_fwd(l, from, n).line),
+            Motion::ParaBack => first_non_blank(l, text::para_back(l, from, n).line),
+            Motion::SectionFwd => first_non_blank(l, text::section_fwd(l, from, n).line),
+            Motion::SectionBack => first_non_blank(l, text::section_back(l, from, n).line),
             Motion::FileStart => first_non_blank(l, stop_line(l, count.map_or(0, |c| c - 1))),
             Motion::FileEnd => first_non_blank(l, stop_line(l, count.map_or(last, |c| c - 1))),
             Motion::Percent => {
@@ -819,13 +846,15 @@ fn stop_line(l: &DocLayout, line: usize) -> usize {
 }
 
 /// First non-blank cell of `line`.
+/// The first character of text on `line`, past markers and bullets.
 fn first_non_blank(l: &DocLayout, line: usize) -> Pos {
     let line = line.min(l.last_line());
-    let col = l.lines[line]
-        .cells
+    let cells = &l.lines[line].cells;
+    let col = cells
         .iter()
-        .find(|c| !c.c.is_whitespace())
-        .or(l.lines[line].cells.first())
+        .find(|c| c.ch.is_some() && !c.c.is_whitespace())
+        .or_else(|| cells.iter().find(|c| !c.c.is_whitespace()))
+        .or(cells.first())
         .map_or(0, |c| c.col);
     Pos { line, col }
 }

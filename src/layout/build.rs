@@ -26,6 +26,15 @@ pub(super) fn build(doc: &Document, width: u16, opts: &LayoutOptions) -> DocLayo
         b.out.element_first_line.push(b.out.lines.len());
         b.element(index, element);
     }
+    // The separator after the last element would make G land on nothing.
+    let out = &mut b.out;
+    while out.lines.len() > 1 && out.lines.last().is_some_and(|v| v.kind == LineKind::Blank) {
+        out.lines.pop();
+    }
+    let last = out.lines.len().saturating_sub(1);
+    for line in &mut out.element_first_line {
+        *line = (*line).min(last);
+    }
     b.out
 }
 

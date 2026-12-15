@@ -30,10 +30,6 @@ impl FindKind {
             FindKind::BackT => FindKind::T,
         }
     }
-
-    pub fn forward(self) -> bool {
-        matches!(self, FindKind::F | FindKind::T)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -86,6 +86,8 @@ pub enum BlockKind {
 }
 
 /// A unit of text: a paragraph, heading, list item, table row, ...
+// `kind` and `text` are read by tests and by the review sidebar (later parts).
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct Block {
     pub element: usize,
@@ -103,6 +105,8 @@ pub struct Block {
     pub para_start: bool,
 }
 
+// `level`, `element` and `block` are for folds and the sidebar (later parts).
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct HeadingRef {
     pub line: usize,
@@ -161,12 +165,6 @@ impl DocLayout {
         }
         let i = cells.partition_point(|c| c.col <= p.col);
         Some(i.saturating_sub(1))
-    }
-
-    /// The cell under `p`, if any.
-    pub fn cell_at(&self, p: Pos) -> Option<&Cell> {
-        let i = self.cell_index(p)?;
-        self.lines[p.line].cells.get(i)
     }
 
     /// The cell start on `line` nearest at or left of `want_col` (column 0 for
@@ -258,14 +256,6 @@ impl DocLayout {
             _ => None,
         }
     }
-
-    /// Plain text of a line's cells (decoration included).
-    pub fn line_text(&self, line: usize) -> String {
-        self.lines
-            .get(line)
-            .map(|v| v.spans.iter().map(|s| s.content.as_ref()).collect())
-            .unwrap_or_default()
-    }
 }
 
 #[cfg(test)]
@@ -278,7 +268,7 @@ mod tests {
         let d = doc(vec![para("alpha beta gamma delta")]);
         let l = DocLayout::build(&d, 11, &opts());
         let texts: Vec<String> = l.lines.iter().map(line_text).collect();
-        assert_eq!(texts, vec!["alpha beta ", "gamma delta", ""]);
+        assert_eq!(texts, vec!["alpha beta ", "gamma delta"]);
         assert_eq!(l.blocks.len(), 1);
         assert_eq!(l.blocks[0].text, "alpha beta gamma delta");
         assert_eq!(
