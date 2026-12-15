@@ -242,6 +242,11 @@ pub enum Command {
     Popup,
     /// `gx`: open the link (or the cited work) under the cursor.
     OpenLink,
+    /// `gd`: from a citation to its bibliography entry, from a note
+    /// reference to the note.
+    GotoTarget,
+    /// `gz`: show the cited work in Zotero.
+    OpenInZotero,
     /// `Ctrl-w` commands.
     Window(WindowCmd),
 }

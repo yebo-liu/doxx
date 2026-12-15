@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review view: tracked changes show as markup (`gr` cycles Markup, Final and Original; `[display] review`, `:set review=`), with comments highlighted
 - `R` opens a review sidebar listing comments (with replies and resolved state), changes, citations and notes; it follows the cursor and `Ctrl-w w` focuses it
 - `]c`/`[c`, `]a`/`[a`, `]r`/`[r`, `]n`/`[n` jump between tracked changes, comments, citations and note references
+- `gd` jumps from a citation to its reference-list entry and from a note number to the note; `gz` shows the cited work in your local Zotero library (EndNote citations are matched by DOI and title)
+- Note numbers, citations and links inside table cells work with `]n`, `]r`, `K`, `gd` and the sidebar too
+- In a citation's `K` popup, `j`/`k` choose a work, `Enter` opens its DOI, `z` shows it in Zotero, `d` jumps to its entry, `y` copies the reference
 - `K` shows what is under the cursor: a comment thread, who changed the text and when, the full references of a citation, a note, a link; `gx` opens a link or a cited work's DOI
 - README now documents the config file, `doxx config` subcommand, keymap presets, and custom key bindings ([#78](https://github.com/bgreenwell/doxx/issues/78))
 - The spacebar can now be bound in `config.toml` via a literal `" "` key or the `"space"` alias

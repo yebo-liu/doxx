@@ -328,6 +328,14 @@ const VIM_HELP: &[(&str, &str)] = &[
     ),
     ("", "K details under the cursor   gx open link or DOI"),
     (
+        "Citations",
+        "gd reference-list entry or note   gz cited work in Zotero",
+    ),
+    (
+        "",
+        "In a citation's K: j/k choose, Enter open, z Zotero, d entry, y copy",
+    ),
+    (
         "Other",
         "o outline   F1 help   q quit   mouse: click, drag, wheel",
     ),
@@ -341,7 +349,7 @@ fn draw_help(f: &mut Frame, app: &App) {
             .map(|(group, keys)| {
                 Line::from(vec![
                     Span::styled(
-                        format!("{group:<8}"),
+                        format!("{group:<10}"),
                         Style::default().add_modifier(Modifier::BOLD),
                     ),
                     Span::raw(*keys),

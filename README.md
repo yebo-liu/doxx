@@ -408,6 +408,8 @@ With the `vim` preset (the default) doxx shows a cursor and reads like vim in no
 | `]c` `[c`, `]a` `[a`, `]r` `[r`, `]n` `[n` | Next / previous tracked change, comment, citation, note reference |
 | `K` | Details of what is under the cursor: comment thread, change author and date, the cited works, the note, the link |
 | `gx` | Open the link, or the cited work's DOI, in the browser |
+| `gd` | From a citation to its entry in the reference list; from a note number to the note (`Ctrl-o` back) |
+| `gz` | Show the cited work in Zotero (see below) |
 | `R` | Review sidebar: comments, changes, citations and notes, following the cursor (`Ctrl-w w` to focus it, then `j`/`k`, `Enter`, `h`/`l` for tabs, `K`, `Esc`) |
 | `o` | Outline (`j`/`k` and `Enter` to jump, `o` or `Esc` to close) |
 | `F1` | Help |
@@ -416,6 +418,8 @@ With the `vim` preset (the default) doxx shows a cursor and reads like vim in no
 Yanked text goes to the system clipboard, or through the terminal (OSC 52) over SSH. The mouse wheel scrolls, a click places the cursor and a drag selects.
 
 **Review.** Word documents with tracked changes open in Markup: insertions underlined (green), deletions struck through (red), commented text highlighted, citations cyan and links blue. The status bar shows the mode. Footnotes and endnotes appear as superscript numbers and are listed at the end of the document.
+
+**Citations.** EndNote, Zotero and Mendeley (CSL) citations are read from the document, so `K` on a citation lists the full references. With several works, `j`/`k` choose one, `Enter` opens its DOI, `z` shows it in Zotero, `d` jumps to its reference-list entry and `y` copies the reference. `gz` and `z` use the Zotero running on your computer (Zotero 7 or later, with *Settings → Advanced → Allow other applications on this computer to communicate with Zotero* on). Zotero citations open their own item; EndNote citations are looked up in your library by DOI and title. Nothing leaves your computer.
 
 A closed section shows its heading and `⋯ N lines`. Searching, jumping to a mark or choosing a heading in the outline opens the sections it lands in. After a prefix key such as `g`, `z`, `[`, `m`, `'` or `y`, a short pause lists what can follow (marks show their line).
 

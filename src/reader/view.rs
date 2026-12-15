@@ -311,6 +311,8 @@ impl ReaderState {
             | Command::ToggleSidebar
             | Command::Popup
             | Command::OpenLink
+            | Command::GotoTarget
+            | Command::OpenInZotero
             | Command::Window(_) => return Outcome::App(cmd),
             Command::Label { structural } if !l.is_empty() => {
                 return self.start_labels(l, structural)
@@ -439,6 +441,8 @@ impl ReaderState {
             | Command::ToggleSidebar
             | Command::Popup
             | Command::OpenLink
+            | Command::GotoTarget
+            | Command::OpenInZotero
             | Command::Window(_) => Outcome::None,
         }
     }

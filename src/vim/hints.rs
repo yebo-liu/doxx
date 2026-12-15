@@ -21,6 +21,8 @@ const G: &[Hint] = &[
     h("k", "Up a line"),
     h("r", "Review: markup, final, original"),
     h("x", "Open link or cited work"),
+    h("d", "Bibliography entry or note"),
+    h("z", "Cited work in Zotero"),
 ];
 
 const Z: &[Hint] = &[

@@ -16,6 +16,7 @@ pub mod reader;
 pub mod terminal_image;
 pub mod vim;
 pub mod widgets;
+pub mod zotero;
 
 /// Export format options
 #[derive(clap::ValueEnum, Clone)]

@@ -129,6 +129,13 @@ pub struct Popup {
     pub title: String,
     pub lines: Vec<Line<'static>>,
     pub scroll: u16,
+    /// The cited works listed, if any, with the line each starts on.
+    pub works: Vec<CitedItem>,
+    pub work_lines: Vec<usize>,
+    /// The work `Enter`, `z`, `d` and `y` act on.
+    pub selected: usize,
+    /// Text columns and rows the popup had when last drawn.
+    pub view: (usize, usize),
 }
 
 /// Entries of `tab`, in document order, laid out for `width` columns.
@@ -444,6 +451,8 @@ pub fn popup(doc: &Document, l: &DocLayout, anchors: &[Anchor]) -> Option<Popup>
     let mut kinds: Vec<&str> = Vec::new();
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let mut seen_threads = Vec::new();
+    let mut works = Vec::new();
+    let mut work_lines = Vec::new();
     for a in anchors {
         if !lines.is_empty() {
             lines.push(Line::raw(""));
@@ -505,6 +514,8 @@ pub fn popup(doc: &Document, l: &DocLayout, anchors: &[Anchor]) -> Option<Popup>
                     lines.push(Line::styled("No details stored with this citation", dim()));
                 }
                 for item in &c.items {
+                    work_lines.push(lines.len());
+                    works.push(item.clone());
                     lines.push(Line::raw(format!("• {}", reference(item))));
                 }
             }
@@ -534,10 +545,23 @@ pub fn popup(doc: &Document, l: &DocLayout, anchors: &[Anchor]) -> Option<Popup>
         return None;
     }
     kinds.dedup();
+    if !works.is_empty() {
+        lines.push(Line::raw(""));
+        let keys = if works.len() > 1 {
+            "j/k choose · Enter open · z Zotero · d reference list · y copy"
+        } else {
+            "Enter open · z Zotero · d reference list · y copy"
+        };
+        lines.push(Line::styled(keys, dim()));
+    }
     Some(Popup {
         title: format!(" {} ", kinds.join(" · ")),
         lines,
         scroll: 0,
+        works,
+        work_lines,
+        selected: 0,
+        view: (1, 1),
     })
 }
 
@@ -569,7 +593,137 @@ pub fn open_external(target: &str) -> Result<(), String> {
         .map_err(|e| format!("Could not open {target}: {e}"))
 }
 
+impl Popup {
+    /// Scroll so the selected work is in view.
+    fn show_selected(&mut self) {
+        let Some(&line) = self.work_lines.get(self.selected) else {
+            return;
+        };
+        let (w, h) = self.view;
+        let rows = |l: &Line| l.width().max(1).div_ceil(w.max(1));
+        let before: usize = self.lines[..line].iter().map(rows).sum();
+        let own = rows(&self.lines[line]);
+        let scroll = self.scroll as usize;
+        if before < scroll {
+            self.scroll = before as u16;
+        } else if before + own > scroll + h {
+            self.scroll = (before + own).saturating_sub(h) as u16;
+        }
+    }
+}
+
 impl App {
+    /// Open a cited work's DOI or URL.
+    fn open_work(&mut self, item: &CitedItem) {
+        let target = item
+            .doi
+            .as_deref()
+            .map(doi_url)
+            .or_else(|| item.url.clone());
+        match target {
+            Some(url) => match open_external(&url) {
+                Ok(()) => self.message = Some(format!("Opening {url}")),
+                Err(e) => self.error(e),
+            },
+            None => self.message = Some("This work has no DOI or URL".into()),
+        }
+    }
+
+    /// Show a cited work in Zotero.
+    fn zotero_open(&mut self, item: &CitedItem) {
+        let name = item
+            .title
+            .clone()
+            .or_else(|| item.authors.first().cloned())
+            .unwrap_or_else(|| "this work".into());
+        match crate::zotero::find(item) {
+            Ok(Some(url)) => match open_external(&url) {
+                Ok(()) => {
+                    self.message = Some(format!("Showing in Zotero: {}", truncate(&name, 60)))
+                }
+                Err(e) => self.error(e),
+            },
+            Ok(None) => {
+                self.message = Some(format!(
+                    "Not in your Zotero library: {}",
+                    truncate(&name, 60)
+                ))
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// Jump to a cited work's entry in the reference list.
+    fn goto_reference(&mut self, item: &CitedItem) {
+        match review::bibliography_entry(&self.document, &self.layout, item) {
+            Some(t) => self.reader.goto_text(&self.layout, t, true),
+            None => self.message = Some("Not found in the reference list".into()),
+        }
+    }
+
+    /// `gd`: from a citation to its reference-list entry, from a note
+    /// reference to the note.
+    fn goto_target(&mut self) {
+        let t = self.layout.text_pos(self.reader.cursor);
+        for a in review::at(&self.layout, t) {
+            match a.kind {
+                AnchorKind::Note => {
+                    if let Some(to) = review::note_entry(&self.document, &self.layout, a.id) {
+                        self.reader.goto_text(&self.layout, to, true);
+                        return;
+                    }
+                }
+                AnchorKind::Citation => {
+                    let Some(c) = self.document.citations.get(a.id) else {
+                        continue;
+                    };
+                    if c.bibliography {
+                        continue;
+                    }
+                    let found = c.items.iter().find_map(|item| {
+                        review::bibliography_entry(&self.document, &self.layout, item)
+                    });
+                    match found {
+                        Some(to) => self.reader.goto_text(&self.layout, to, true),
+                        None => self.message = Some("Not found in the reference list".into()),
+                    }
+                    return;
+                }
+                AnchorKind::Link if self.layout.links[a.id].starts_with('#') => {
+                    self.message = Some("Links to bookmarks are not followed yet".into());
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.message = Some("Nothing to go to here (gd works on citations and notes)".into());
+    }
+
+    /// `gz`: the cited work in Zotero; with several works, choose in the popup.
+    fn open_in_zotero(&mut self) {
+        let t = self.layout.text_pos(self.reader.cursor);
+        let anchors = review::at(&self.layout, t);
+        let citation = anchors.iter().find(|a| {
+            a.kind == AnchorKind::Citation
+                && self
+                    .document
+                    .citations
+                    .get(a.id)
+                    .is_some_and(|c| !c.bibliography && !c.items.is_empty())
+        });
+        let Some(a) = citation else {
+            self.message = Some("No cited work here".into());
+            return;
+        };
+        let items = &self.document.citations[a.id].items;
+        if items.len() == 1 {
+            let item = items[0].clone();
+            return self.zotero_open(&item);
+        }
+        self.popup = popup(&self.document, &self.layout, &[*a]);
+        self.message = Some("Choose a work with j/k, then z".into());
+    }
+
     /// A command the reader passed on.
     pub(super) fn app_command(&mut self, cmd: Command) {
         match cmd {
@@ -594,6 +748,23 @@ impl App {
             Command::OpenLink => {
                 let t = self.layout.text_pos(self.reader.cursor);
                 let anchors = review::at(&self.layout, t);
+                // A citation of several works that can be opened: choose one.
+                let choice = anchors.iter().find(|a| {
+                    a.kind == AnchorKind::Link
+                        || (a.kind == AnchorKind::Citation
+                            && self.document.citations.get(a.id).is_some_and(|c| {
+                                c.items
+                                    .iter()
+                                    .filter(|i| i.doi.is_some() || i.url.is_some())
+                                    .count()
+                                    > 1
+                            }))
+                });
+                if let Some(a) = choice.filter(|a| a.kind == AnchorKind::Citation) {
+                    self.popup = popup(&self.document, &self.layout, &[*a]);
+                    self.message = Some("Choose a work with j/k, then Enter".into());
+                    return;
+                }
                 match open_target(&self.document, &self.layout, &anchors) {
                     Some(url) if url.starts_with('#') => {
                         self.message = Some(format!("Link inside the document: {url}"))
@@ -606,6 +777,8 @@ impl App {
                 }
             }
             Command::Window(w) => self.window(w),
+            Command::GotoTarget => self.goto_target(),
+            Command::OpenInZotero => self.open_in_zotero(),
             _ => {}
         }
     }
@@ -666,6 +839,44 @@ impl App {
     pub(super) fn popup_key(&mut self, key: KeyEvent) {
         let Some(p) = &mut self.popup else { return };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if !p.works.is_empty() {
+            let item = p.works[p.selected.min(p.works.len() - 1)].clone();
+            match key.code {
+                KeyCode::Char('j') | KeyCode::Down if p.works.len() > 1 => {
+                    p.selected = (p.selected + 1).min(p.works.len() - 1);
+                    p.show_selected();
+                    return;
+                }
+                KeyCode::Char('k') | KeyCode::Up if p.works.len() > 1 => {
+                    p.selected = p.selected.saturating_sub(1);
+                    p.show_selected();
+                    return;
+                }
+                KeyCode::Enter | KeyCode::Char('o' | 'x') => {
+                    self.popup = None;
+                    return self.open_work(&item);
+                }
+                KeyCode::Char('z') => {
+                    self.popup = None;
+                    return self.zotero_open(&item);
+                }
+                KeyCode::Char('d') if !ctrl => {
+                    self.popup = None;
+                    return self.goto_reference(&item);
+                }
+                KeyCode::Char('y') => {
+                    self.popup = None;
+                    let text = reference(&item);
+                    self.message = Some(match self.copy(&text) {
+                        Ok(()) => "Copied the reference".into(),
+                        Err(e) => e,
+                    });
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let Some(p) = &mut self.popup else { return };
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => p.scroll = p.scroll.saturating_add(1),
             KeyCode::Char('k') | KeyCode::Up => p.scroll = p.scroll.saturating_sub(1),
@@ -870,8 +1081,9 @@ impl App {
         f.render_stateful_widget(widget, rows, &mut s.state);
     }
 
-    pub(super) fn draw_popup(&self, f: &mut Frame, area: Rect) {
-        let Some(p) = &self.popup else { return };
+    pub(super) fn draw_popup(&mut self, f: &mut Frame, area: Rect) {
+        let cursor_row = self.reader.cursor.line.saturating_sub(self.reader.top) as u16;
+        let Some(p) = &mut self.popup else { return };
         let width = area.width.saturating_sub(4).clamp(20, 84);
         let inner_w = width.saturating_sub(2).max(1) as usize;
         let needed: usize = p
@@ -881,7 +1093,7 @@ impl App {
             .sum::<usize>()
             + 2;
         let height = (needed as u16).min(area.height.saturating_sub(2)).max(3);
-        let cursor_row = self.reader.cursor.line.saturating_sub(self.reader.top) as u16;
+        p.view = (inner_w, height.saturating_sub(2).max(1) as usize);
         let x = area.x + (area.width.saturating_sub(width)) / 2;
         let below = area.y + cursor_row + 2;
         let y = if below + height <= area.bottom() {
@@ -896,7 +1108,17 @@ impl App {
             height,
         };
         super::draw::clear(f, rect);
-        let widget = Paragraph::new(p.lines.clone())
+        let mut lines = p.lines.clone();
+        if p.works.len() > 1 {
+            if let (Some(&i), Some(item)) = (p.work_lines.get(p.selected), p.works.get(p.selected))
+            {
+                lines[i] = Line::styled(
+                    format!("▸ {}", reference(item)),
+                    Style::default().add_modifier(Modifier::BOLD),
+                );
+            }
+        }
+        let widget = Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .scroll((p.scroll, 0))
             .block(

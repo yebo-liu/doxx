@@ -20,6 +20,7 @@ pub mod terminal_image;
 mod ui;
 mod vim;
 mod widgets;
+mod zotero;
 
 #[derive(Parser)]
 #[command(

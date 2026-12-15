@@ -383,6 +383,8 @@ fn complete(prefix: Prefix, key: Key) -> Option<Action> {
         (Prefix::G, 'k') => Mv(Motion::Up),
         (Prefix::G, 'r') => Cmd(Command::CycleReview),
         (Prefix::G, 'x') => Cmd(Command::OpenLink),
+        (Prefix::G, 'd') => Cmd(Command::GotoTarget),
+        (Prefix::G, 'z') => Cmd(Command::OpenInZotero),
         (Prefix::Z, 'z') => Sc(Scroll::CursorCenter),
         (Prefix::Z, 't') => Sc(Scroll::CursorTop),
         (Prefix::Z, 'b') => Sc(Scroll::CursorBottom),
@@ -991,6 +993,8 @@ mod tests {
         );
         assert_eq!(last("gr"), cmd(Command::CycleReview));
         assert_eq!(last("gx"), cmd(Command::OpenLink));
+        assert_eq!(last("gd"), cmd(Command::GotoTarget));
+        assert_eq!(last("gz"), cmd(Command::OpenInZotero));
         assert_eq!(last("R"), cmd(Command::ToggleSidebar));
         assert_eq!(last("K"), cmd(Command::Popup));
         let mut p = VimParser::default();
