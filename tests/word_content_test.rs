@@ -499,19 +499,18 @@ fn json_keeps_meta_comments_and_notes() {
 }
 
 #[test]
-#[ignore = "needs parsing primitives"]
 fn footnote_references_become_numbered_notes() {
     let docx = Docx::new()
         .add_paragraph(
             Paragraph::new()
-                .add_run(Run::new().add_text("Claim"))
+                .add_run(Run::new().add_text("This claim needs a source"))
                 .add_run(
                     Run::new().add_footnote_reference(
                         Footnote::new()
                             .add_content(Paragraph::new().add_run(Run::new().add_text("Source."))),
                     ),
                 )
-                .add_run(Run::new().add_text(" more")),
+                .add_run(Run::new().add_text(" and more.")),
         )
         .add_paragraph(
             Paragraph::new()
@@ -534,13 +533,12 @@ fn footnote_references_become_numbered_notes() {
     assert_eq!(find_run(&doc, "²").meta.note, Some(1));
 
     let text = format_as_text(&with_notes(view(&doc, ViewMode::Final)));
-    assert!(text.contains("Claim¹ more"));
+    assert!(text.contains("source¹ and more."));
     assert!(text.contains("¹ Source."));
     assert!(text.contains("² Other."));
 }
 
 #[test]
-#[ignore = "needs parsing primitives"]
 fn zotero_citation_field_becomes_a_citation() {
     let instr = r#" ADDIN ZOTERO_ITEM CSL_CITATION {"citationID":"a1","properties":{"formattedCitation":"(Smith, 2020)","plainCitation":"(Smith, 2020)"},"citationItems":[{"id":1,"uris":["http://zotero.org/users/1/items/ABCD"],"itemData":{"id":1,"type":"article-journal","title":"A title","container-title":"A Journal","author":[{"family":"Smith","given":"Jane"}],"issued":{"date-parts":[[2020]]}}}],"schema":"x"} "#;
     let docx = Docx::new().add_paragraph(
@@ -572,7 +570,6 @@ fn zotero_citation_field_becomes_a_citation() {
 }
 
 #[test]
-#[ignore = "needs parsing primitives"]
 fn hyperlink_field_links_its_result() {
     let docx = Docx::new().add_paragraph(
         Paragraph::new()

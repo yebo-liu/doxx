@@ -580,7 +580,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs parsing primitives"]
     fn note_markers_become_numbered_references() {
         use super::super::prep::marker_text;
         let mut prepared = Prepared::default();
@@ -622,7 +621,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs parsing primitives"]
     fn field_instruction_is_hidden_and_hyperlink_field_links_its_result() {
         use docx_rs::FieldCharType;
         let para = Paragraph::new()
