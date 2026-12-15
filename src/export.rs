@@ -441,6 +441,18 @@ fn export_to_text_with_images(document: &Document) {
 }
 
 pub fn export_to_csv(document: &Document) -> Result<()> {
+    let csv = format_as_csv(document);
+    if csv.is_empty() {
+        println!("No tables found in document");
+    } else {
+        print!("{csv}");
+    }
+    Ok(())
+}
+
+/// Every table as CSV, separated by a blank line and a `# Table n` comment.
+/// Empty when the document has no tables.
+pub fn format_as_csv(document: &Document) -> String {
     let mut csv_output = Vec::new();
 
     // Find all tables in the document
@@ -477,15 +489,10 @@ pub fn export_to_csv(document: &Document) -> Result<()> {
         }
     }
 
-    if csv_output.is_empty() {
-        println!("No tables found in document");
-    } else {
-        for line in csv_output {
-            println!("{line}");
-        }
-    }
-
-    Ok(())
+    csv_output
+        .into_iter()
+        .map(|line| line + "\n")
+        .collect::<String>()
 }
 
 pub fn export_to_json(document: &Document) -> Result<()> {
