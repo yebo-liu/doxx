@@ -97,7 +97,8 @@ impl FieldStack {
         } = field.kind
         {
             if let Some(citation) = citations.get_mut(index) {
-                if citation.text.trim().is_empty() {
+                // Only punctuation left (the rest deleted): the display text says more.
+                if !citation.text.chars().any(char::is_alphanumeric) {
                     citation.text = display;
                 }
             }
