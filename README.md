@@ -62,6 +62,7 @@ A fast, terminal-native document viewer for Word files. View, search, and export
 - **Smart tables** with proper alignment and Unicode borders
 - **Copy to clipboard** — grab content directly from the terminal
 - **Export formats** — Markdown, CSV, JSON, plain text, ANSI-colored output
+- **Word review content** — tracked changes, comments, footnotes and endnotes, hyperlinks, and EndNote/Zotero citations with their full references (all in `--export json`)
 - **Terminal images** for Kitty, iTerm2, WezTerm
 - **Color support** — see Word document colors in your terminal
 
@@ -533,7 +534,6 @@ cargo run -- tests/fixtures/minimal.docx
 - Image support in TUI via ratatui-image crate
 - Enhanced table support (merged cells, complex layouts)
 - Performance improvements for large documents
-- Hyperlink navigation
 - Custom themes
 
 ## Inspiration

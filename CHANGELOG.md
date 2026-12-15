@@ -18,9 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Jump labels: `s` plus a few characters labels every visible match, `S` labels every visible paragraph
 - A which-key panel lists the keys that can follow a prefix such as `g`, `z` or `'` (`[display] which_key`, `which_key_delay`)
 - `:` command line with `:N`, `:set`, `:marks`, `:delmarks`, `:noh`, `:foldclose`/`:foldopen`, `:w file` export, `:%y`, Tab completion and history
+- Footnotes and endnotes: references show as superscript numbers and the notes follow the document under "Footnotes" and "Endnotes"; markdown export writes them as `[^1]` footnotes
+- JSON export keeps Word's comments (with replies and resolved state), tracked changes (author and date), hyperlink targets, notes, and reference-manager citations (EndNote, Zotero, Mendeley) with each cited work's authors, title, year, journal and DOI
+- Markdown export writes hyperlinks as `[text](url)`
 - README now documents the config file, `doxx config` subcommand, keymap presets, and custom key bindings ([#78](https://github.com/bgreenwell/doxx/issues/78))
 - The spacebar can now be bound in `config.toml` via a literal `" "` key or the `"space"` alias
 - Declared minimum supported Rust version (MSRV) of 1.88 in `Cargo.toml` ([#87](https://github.com/bgreenwell/doxx/issues/87))
+
+### Fixed
+- Text added with tracked changes, text inside hyperlinks, and words in table cells split across runs were missing or broken; tracked deletions no longer show
+- A tab between words no longer glues them together
 
 ### Changed
 - Documents with many pictures open up to 10 times faster: pictures are no longer decoded and re-encoded while the file is read
