@@ -4,6 +4,9 @@
 //! tracks counts and multi-key prefixes, and emits [`Command`]s that the reader
 //! applies. See `docs/superpowers/specs/2026-12-15-reading-core-design.md`.
 
+pub mod ex;
+pub mod hints;
+pub mod line_edit;
 mod parser;
 
 pub use parser::VimParser;
@@ -132,6 +135,8 @@ pub enum VisualKind {
     Line,
 }
 
+// `Command::CommandLine` names vim's command line; the lint fires only in the bin.
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Move {

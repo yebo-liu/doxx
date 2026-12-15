@@ -8,14 +8,16 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{Command, Feed, FindKind, Motion, Scroll, TextObject, VisualKind, YankTarget};
+use super::{
+    Command, Feed, FindKind, Fold, Motion, PendingKind, Scroll, TextObject, VisualKind, YankTarget,
+};
 
 /// A key that waits for one more key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Prefix {
     /// `g`: `gg`, `ge`, `gE`, `gj`, `gk`.
     G,
-    /// `z`: `zz`, `zt`, `zb`.
+    /// `z`: `zz`, `zt`, `zb`, folds (`zc`, `zo`, ...), `zj`, `zk`.
     Z,
     /// `Z`: `ZZ`, `ZQ`.
     BigZ,
@@ -38,6 +40,19 @@ impl Prefix {
             self,
             Prefix::G | Prefix::Bracket { .. } | Prefix::Find(_) | Prefix::Object { .. }
         )
+    }
+
+    fn kind(self) -> PendingKind {
+        match self {
+            Prefix::G => PendingKind::G,
+            Prefix::Z => PendingKind::Z,
+            Prefix::BigZ => PendingKind::BigZ,
+            Prefix::Bracket { forward } => PendingKind::Bracket { forward },
+            Prefix::Mark => PendingKind::Mark,
+            Prefix::Quote { exact } => PendingKind::Quote { exact },
+            Prefix::Find(_) => PendingKind::Find,
+            Prefix::Object { around } => PendingKind::Object { around },
+        }
     }
 }
 
@@ -144,6 +159,18 @@ impl VimParser {
     /// True when no count or prefix is pending.
     pub fn is_idle(&self) -> bool {
         self.count.is_none() && self.yank.is_none() && self.prefix.is_none()
+    }
+
+    /// What the next key would complete, for the which-key panel: the pending
+    /// prefix, else [`PendingKind::Yank`] while a `y` waits (a count typed
+    /// after it included). `None` when idle or when only a count is pending.
+    // Wired into the app in part 2, task 6.
+    #[allow(dead_code)]
+    pub fn pending_kind(&self) -> Option<PendingKind> {
+        match self.prefix {
+            Some(prefix) => Some(prefix.kind()),
+            None => self.yank.map(|_| PendingKind::Yank),
+        }
     }
 
     /// Drop any pending count or prefix.
@@ -265,6 +292,9 @@ fn lookup(key: Key, count: Option<usize>, visual: bool, yanking: bool) -> Option
             '\'' => Pre(Prefix::Quote { exact: false }),
             '`' => Pre(Prefix::Quote { exact: true }),
             'i' | 'a' if visual || yanking => Pre(Prefix::Object { around: c == 'a' }),
+            's' => Cmd(Command::Label { structural: false }),
+            'S' => Cmd(Command::Label { structural: true }),
+            ':' => Cmd(Command::CommandLine),
 
             'y' if visual => Cmd(Command::Yank {
                 target: YankTarget::Selection,
@@ -345,6 +375,9 @@ fn complete(prefix: Prefix, key: Key) -> Option<Action> {
         (Prefix::Z, 'z') => Sc(Scroll::CursorCenter),
         (Prefix::Z, 't') => Sc(Scroll::CursorTop),
         (Prefix::Z, 'b') => Sc(Scroll::CursorBottom),
+        (Prefix::Z, 'j') => Mv(Motion::SectionFwd),
+        (Prefix::Z, 'k') => Mv(Motion::SectionBack),
+        (Prefix::Z, c) => Cmd(Command::Fold(fold(c)?)),
         (Prefix::BigZ, 'Z' | 'Q') => Cmd(Command::Quit),
         (Prefix::Bracket { forward: false }, '[') => Mv(Motion::SectionBack),
         (Prefix::Bracket { forward: true }, ']') => Mv(Motion::SectionFwd),
@@ -362,10 +395,28 @@ fn complete(prefix: Prefix, key: Key) -> Option<Action> {
     Some(action)
 }
 
+/// The fold command `z` + `c` names.
+fn fold(c: char) -> Option<Fold> {
+    Some(match c {
+        'c' => Fold::Close,
+        'o' => Fold::Open,
+        'a' => Fold::Toggle,
+        'C' => Fold::CloseRecursive,
+        'O' => Fold::OpenRecursive,
+        'A' => Fold::ToggleRecursive,
+        'M' => Fold::CloseAll,
+        'R' => Fold::OpenAll,
+        'm' => Fold::More,
+        'r' => Fold::Less,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::vim::Motion::*;
+    use crate::vim::{Fold, PendingKind};
 
     /// A character key as a terminal reports it: upper-case letters carry Shift.
     fn key(c: char) -> KeyEvent {
@@ -889,7 +940,8 @@ mod tests {
         assert!(p.is_idle());
         assert_eq!(p.feed(key('j'), false), mv(Down, None));
         // The key that breaks a sequence is not reread as a command of its own.
-        assert_eq!(last("zj"), Feed::Ignored);
+        assert_eq!(last("zx"), Feed::Ignored);
+        assert_eq!(last("zl"), Feed::Ignored);
         assert_eq!(last("mG"), Feed::Ignored);
         assert_eq!(last("g2"), Feed::Ignored);
     }
@@ -961,6 +1013,128 @@ mod tests {
         feed_str(&mut p, "5y", false);
         p.reset();
         assert_eq!(p.feed(key('j'), false), mv(Down, None));
+    }
+
+    #[test]
+    fn fold_keys() {
+        let fold = |f| cmd(Command::Fold(f));
+        for (s, f) in [
+            ("zc", Fold::Close),
+            ("zo", Fold::Open),
+            ("za", Fold::Toggle),
+            ("zC", Fold::CloseRecursive),
+            ("zO", Fold::OpenRecursive),
+            ("zA", Fold::ToggleRecursive),
+            ("zM", Fold::CloseAll),
+            ("zR", Fold::OpenAll),
+            ("zm", Fold::More),
+            ("zr", Fold::Less),
+        ] {
+            assert_eq!(last(s), fold(f), "{s}");
+            assert_eq!(last_v(s), fold(f), "{s} in visual mode");
+        }
+        // Fold commands take no count.
+        assert_eq!(last("3zc"), fold(Fold::Close));
+        // `z` is not a prefix that `y` takes, so `yzc` never yanks.
+        let mut p = VimParser::default();
+        assert_eq!(
+            feed_str(&mut p, "yzc", false),
+            vec![pending("y"), Feed::Ignored, Feed::Ignored]
+        );
+    }
+
+    #[test]
+    fn fold_motions() {
+        assert_eq!(last("zj"), mv(SectionFwd, None));
+        assert_eq!(last("zk"), mv(SectionBack, None));
+        assert_eq!(last("3zj"), mv(SectionFwd, Some(3)));
+        assert_eq!(last("2zk"), mv(SectionBack, Some(2)));
+        assert_eq!(last_v("zj"), mv(SectionFwd, None));
+        // `yzj` is not a yank: the `z` breaks the sequence.
+        assert_eq!(last("y2z"), Feed::Ignored);
+    }
+
+    #[test]
+    fn label_keys() {
+        let label = |structural| cmd(Command::Label { structural });
+        assert_eq!(last("s"), label(false));
+        assert_eq!(last("S"), label(true));
+        assert_eq!(last_v("s"), label(false));
+        assert_eq!(last_v("S"), label(true));
+        assert_eq!(last("3s"), label(false));
+        // After `i`/`a`, `s` still names the sentence object.
+        assert_eq!(
+            last_v("is"),
+            cmd(Command::SelectObject(TextObject::Sentence {
+                around: false
+            }))
+        );
+        assert_eq!(
+            last("yas"),
+            yank(
+                YankTarget::Object(TextObject::Sentence { around: true }),
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn command_line_key() {
+        assert_eq!(last(":"), cmd(Command::CommandLine));
+        assert_eq!(last("12:"), cmd(Command::CommandLine));
+        assert_eq!(last_v(":"), cmd(Command::CommandLine));
+    }
+
+    #[test]
+    fn new_commands_are_not_yank_targets() {
+        for s in ["ys", "yS", "y:", "2y:", "y3s"] {
+            assert_eq!(last(s), Feed::Ignored, "{s}");
+        }
+    }
+
+    #[test]
+    fn pending_kind_names_the_prefix() {
+        let kind = |s: &str, visual: bool| {
+            let mut p = VimParser::default();
+            feed_str(&mut p, s, visual);
+            p.pending_kind()
+        };
+        for (s, k) in [
+            ("g", PendingKind::G),
+            ("3g", PendingKind::G),
+            ("z", PendingKind::Z),
+            ("Z", PendingKind::BigZ),
+            ("[", PendingKind::Bracket { forward: false }),
+            ("]", PendingKind::Bracket { forward: true }),
+            ("m", PendingKind::Mark),
+            ("'", PendingKind::Quote { exact: false }),
+            ("`", PendingKind::Quote { exact: true }),
+            ("f", PendingKind::Find),
+            ("F", PendingKind::Find),
+            ("t", PendingKind::Find),
+            ("2T", PendingKind::Find),
+            ("yi", PendingKind::Object { around: false }),
+            ("ya", PendingKind::Object { around: true }),
+            ("y", PendingKind::Yank),
+            ("2y", PendingKind::Yank),
+            ("y3", PendingKind::Yank),
+            ("yg", PendingKind::G),
+            ("y]", PendingKind::Bracket { forward: true }),
+            ("yt", PendingKind::Find),
+        ] {
+            assert_eq!(kind(s, false), Some(k), "{s}");
+        }
+        assert_eq!(kind("i", true), Some(PendingKind::Object { around: false }));
+        assert_eq!(kind("a", true), Some(PendingKind::Object { around: true }));
+        assert_eq!(kind("g", true), Some(PendingKind::G));
+        // Nothing pending, or only a count: no panel.
+        for s in ["", "3", "10", "gg", "gx", "yy", "zc", "s"] {
+            assert_eq!(kind(s, false), None, "{s}");
+        }
+        let mut p = VimParser::default();
+        feed_str(&mut p, "2y", false);
+        p.feed(esc(), false);
+        assert_eq!(p.pending_kind(), None);
     }
 
     #[test]
