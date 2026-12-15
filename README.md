@@ -365,9 +365,11 @@ images = true           # show figures without passing --images
 scrolloff = 5           # lines kept visible above and below the cursor
 smooth_scroll = true    # animate page moves (about 100 ms; any key finishes it)
 restore_position = true # reopen each document where you left it
+which_key = true        # after a prefix key (g, z, [, ', y...), list what can follow
+which_key_delay = 400   # milliseconds before that list opens
 ```
 
-doxx remembers, per document, the cursor position, the marks `a`-`z` and recent searches.
+doxx remembers, per document, the cursor position, the marks `a`-`z`, closed folds, and recent searches and commands.
 
 ## Navigation
 
@@ -394,11 +396,32 @@ With the `vim` preset (the default) doxx shows a cursor and reads like vim in no
 | `''`, `Ctrl-o` `Ctrl-i` | Back to the last jump, older / newer jumps |
 | `v` `V`, `o` | Select characters / lines, go to the other end |
 | `y` | Yank the selection; `yy` a line; `y` + motion (`yw`, `y}`); `yiw` `yap` `yis` objects |
+| `s` + characters, then a label | Jump to any visible match: each gets a one-letter label (`Enter` takes the nearest) |
+| `S`, then a label | Jump to any visible paragraph, heading, list item or table row |
+| `zc` `zo` `za` | Close, open, toggle the section under the cursor (`zC` `zO` `zA`: with every section inside it) |
+| `zM` `zR`, `zm` `zr` | Close / open all sections, one heading level more / less |
+| `zj` `zk` | Next / previous section |
+| `:` | Command line (see below) |
 | `o` | Outline (`j`/`k` and `Enter` to jump, `o` or `Esc` to close) |
 | `F1` | Help |
 | `q` | Quit |
 
 Yanked text goes to the system clipboard, or through the terminal (OSC 52) over SSH. The mouse wheel scrolls, a click places the cursor and a drag selects.
+
+A closed section shows its heading and `⋯ N lines`. Searching, jumping to a mark or choosing a heading in the outline opens the sections it lands in. After a prefix key such as `g`, `z`, `[`, `m`, `'` or `y`, a short pause lists what can follow (marks show their line).
+
+**Command line.** `:` takes vim's commands where they make sense for reading; `Tab` completes and `Up`/`Down` recall earlier commands.
+
+| Command | Effect |
+|---------|--------|
+| `:42`, `:$` | Go to line 42, to the last line |
+| `:noh` | Hide search highlights |
+| `:set so=3`, `:set tw=80`, `:set noimages`, `:set color!`, `:set so?`, `:set` | Change, toggle or show an option for this session: `scrolloff`, `textwidth` (the column cap, 0 = full width), `smoothscroll`, `images`, `color`, `whichkey`, `foldlevel` |
+| `:marks`, `:delm a`, `:delm!` | List marks, delete marks |
+| `:foldclose`, `:foldopen` (`!` for every level) | Like `zc` / `zo` |
+| `:w notes.md` | Export the document: `.md`, `.txt`, `.json`, `.csv` or `.ansi` by extension (`:w!` overwrites) |
+| `:%y`, `:y` | Copy the document, copy the cursor line |
+| `:toc`, `:help`, `:q` | Outline, help, quit |
 
 The table below shows the **default** preset. Run `doxx config set keymap.preset default` (or `less`) to switch, or press `h` / `F1` in doxx to see the active bindings for your current preset.
 

@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `[display] scrolloff` and `[display] smooth_scroll` options; page moves are animated
 - Figures scroll smoothly: one cut by the window edge shows its visible part instead of jumping
 - Mouse: click places the cursor, drag selects
+- Fold sections with `zc`/`zo`/`za` (and `zC` `zO` `zA` `zM` `zR` `zm` `zr`); folds are remembered per document
+- Jump labels: `s` plus a few characters labels every visible match, `S` labels every visible paragraph
+- A which-key panel lists the keys that can follow a prefix such as `g`, `z` or `'` (`[display] which_key`, `which_key_delay`)
+- `:` command line with `:N`, `:set`, `:marks`, `:delmarks`, `:noh`, `:foldclose`/`:foldopen`, `:w file` export, `:%y`, Tab completion and history
 - README now documents the config file, `doxx config` subcommand, keymap presets, and custom key bindings ([#78](https://github.com/bgreenwell/doxx/issues/78))
 - The spacebar can now be bound in `config.toml` via a literal `" "` key or the `"space"` alias
 - Declared minimum supported Rust version (MSRV) of 1.88 in `Cargo.toml` ([#87](https://github.com/bgreenwell/doxx/issues/87))
