@@ -8,7 +8,7 @@ use ratatui::style::{Color, Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::document::{FormattedRun, TextFormatting};
+use crate::document::{FormattedRun, RevisionKind, RunMeta, TextFormatting};
 
 /// One grapheme of a paragraph, with its style and source char index.
 pub struct Grapheme<'a> {
@@ -41,6 +41,41 @@ pub fn run_style(f: &TextFormatting, color: bool) -> Style {
     style
 }
 
+/// `style` with the review marks of `meta`: insertions underlined, deletions
+/// struck through, and with colour: insertions green, deletions red,
+/// commented text on a dim yellow background, links blue and underlined,
+/// citations cyan, note references yellow.
+pub fn review_style(mut style: Style, meta: &RunMeta, color: bool) -> Style {
+    if let Some(rev) = &meta.change {
+        let (m, c) = match rev.kind {
+            RevisionKind::Insert => (Modifier::UNDERLINED, Color::Green),
+            RevisionKind::Delete => (Modifier::CROSSED_OUT, Color::Red),
+        };
+        style = style.add_modifier(m);
+        if color {
+            style = style.fg(c);
+        }
+    }
+    if meta.link.is_some() {
+        style = style.add_modifier(Modifier::UNDERLINED);
+        if color && meta.change.is_none() {
+            style = style.fg(Color::Blue);
+        }
+    }
+    if color && meta.change.is_none() {
+        if meta.citation.is_some() {
+            style = style.fg(Color::Cyan);
+        }
+        if meta.note.is_some() {
+            style = style.fg(Color::Yellow);
+        }
+    }
+    if color && !meta.comments.is_empty() {
+        style = style.bg(Color::Rgb(72, 62, 18));
+    }
+    style
+}
+
 /// "#RRGGBB" to a ratatui colour.
 pub fn hex_to_color(hex: &str) -> Option<Color> {
     let (r, g, b) = crate::color::parse_hex_rgb(hex)?;
@@ -52,7 +87,7 @@ pub fn graphemes(runs: &[FormattedRun], color: bool) -> Vec<Grapheme<'_>> {
     let mut out = Vec::new();
     let mut ch = 0;
     for run in runs {
-        let style = run_style(&run.formatting, color);
+        let style = review_style(run_style(&run.formatting, color), &run.meta, color);
         for g in run.text.graphemes(true) {
             out.push(Grapheme {
                 s: g,

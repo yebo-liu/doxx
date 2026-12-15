@@ -88,6 +88,37 @@ pub enum Motion {
     WindowMiddle,
     /// `L`
     WindowBottom,
+    /// `]c` `[c`, `]a` `[a`, `]r` `[r`, `]n` `[n`: the next or previous review mark.
+    Review {
+        kind: ReviewKind,
+        forward: bool,
+    },
+}
+
+/// What `]x` / `[x` move between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewKind {
+    /// A tracked change (`c`, as in vim's diff mode).
+    Change,
+    /// A comment (`a`, for annotation).
+    Comment,
+    /// A citation (`r`, for reference).
+    Citation,
+    /// A footnote or endnote reference (`n`).
+    Note,
+}
+
+/// `Ctrl-w` and the key after it: focus between the text and the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowCmd {
+    /// `w` or `Ctrl-w`: the other window.
+    Next,
+    /// `h`: the window on the left (the text).
+    Left,
+    /// `l`: the window on the right (the sidebar).
+    Right,
+    /// `p`: the window used before.
+    Previous,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +234,16 @@ pub enum Command {
     },
     /// `:`
     CommandLine,
+    /// `gr`: Markup → Final → Original.
+    CycleReview,
+    /// `R`: show or hide the review sidebar.
+    ToggleSidebar,
+    /// `K`: what is under the cursor, in a popup.
+    Popup,
+    /// `gx`: open the link (or the cited work) under the cursor.
+    OpenLink,
+    /// `Ctrl-w` commands.
+    Window(WindowCmd),
 }
 
 /// Fold commands. See `docs/superpowers/specs/2026-12-15-vim-plus-design.md`.
@@ -253,6 +294,8 @@ pub enum PendingKind {
     },
     /// `y` waiting for its target.
     Yank,
+    /// `Ctrl-w` waiting for its window command.
+    Window,
 }
 
 /// Result of feeding one key to the parser.

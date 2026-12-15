@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Footnotes and endnotes: references show as superscript numbers and the notes follow the document under "Footnotes" and "Endnotes"; markdown export writes them as `[^1]` footnotes
 - JSON export keeps Word's comments (with replies and resolved state), tracked changes (author and date), hyperlink targets, notes, and reference-manager citations (EndNote, Zotero, Mendeley) with each cited work's authors, title, year, journal and DOI
 - Markdown export writes hyperlinks as `[text](url)`
+- Review view: tracked changes show as markup (`gr` cycles Markup, Final and Original; `[display] review`, `:set review=`), with comments highlighted
+- `R` opens a review sidebar listing comments (with replies and resolved state), changes, citations and notes; it follows the cursor and `Ctrl-w w` focuses it
+- `]c`/`[c`, `]a`/`[a`, `]r`/`[r`, `]n`/`[n` jump between tracked changes, comments, citations and note references
+- `K` shows what is under the cursor: a comment thread, who changed the text and when, the full references of a citation, a note, a link; `gx` opens a link or a cited work's DOI
 - README now documents the config file, `doxx config` subcommand, keymap presets, and custom key bindings ([#78](https://github.com/bgreenwell/doxx/issues/78))
 - The spacebar can now be bound in `config.toml` via a literal `" "` key or the `"space"` alias
 - Declared minimum supported Rust version (MSRV) of 1.88 in `Cargo.toml` ([#87](https://github.com/bgreenwell/doxx/issues/87))

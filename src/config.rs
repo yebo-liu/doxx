@@ -38,6 +38,10 @@ pub struct DisplayConfig {
     /// [display] which_key_delay = 400: milliseconds before that list opens.
     #[serde(default)]
     pub which_key_delay: Option<u64>,
+    /// [display] review = "markup": how tracked changes show at start
+    /// ("markup", "final" or "original").
+    #[serde(default)]
+    pub review: Option<String>,
 }
 
 impl DisplayConfig {
@@ -59,6 +63,20 @@ impl DisplayConfig {
 
     pub fn which_key_delay(&self) -> u64 {
         self.which_key_delay.unwrap_or(400)
+    }
+
+    pub fn review(&self) -> crate::document::view::ViewMode {
+        use crate::document::view::ViewMode;
+        match self
+            .review
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("final") => ViewMode::Final,
+            Some("original") => ViewMode::Original,
+            _ => ViewMode::Markup,
+        }
     }
 }
 
@@ -183,6 +201,10 @@ mod tests {
         assert!(cfg.display.restore_position());
         assert!(cfg.display.which_key());
         assert_eq!(cfg.display.which_key_delay(), 400);
+        assert_eq!(
+            cfg.display.review(),
+            crate::document::view::ViewMode::Markup
+        );
         assert_eq!(cfg.preset(), KeymapPreset::Vim);
     }
 

@@ -180,6 +180,15 @@ impl App {
                 let on = self.get_bool(&name);
                 self.set_bool(&name, !on)
             }
+            SetArg::Assign(name, value) if name == "review" => {
+                match super::review::parse_mode(&value) {
+                    Some(mode) => {
+                        self.set_review(mode);
+                        Ok(())
+                    }
+                    None => Err(format!("E474: Invalid argument: review={value}")),
+                }
+            }
             SetArg::Assign(name, value) => {
                 let n: usize = value
                     .parse()
@@ -274,6 +283,7 @@ impl App {
             Some(OptKind::Bool) if self.get_bool(name) => name.to_string(),
             Some(OptKind::Bool) => format!("no{name}"),
             Some(OptKind::Number) => format!("{name}={}", self.get_number(name)),
+            Some(OptKind::Text) => format!("{name}={}", super::review::mode_name(self.review)),
             None => format!("E518: Unknown option: {name}"),
         }
     }
@@ -319,18 +329,22 @@ impl App {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+        // Exports read the final text, as `--export` does; JSON keeps everything.
+        use crate::document::view::{view, with_notes, ViewMode};
+        let final_text = view(&self.source, ViewMode::Final);
+        let with_notes = with_notes(final_text.clone());
         let text = match ext.as_str() {
-            "md" | "markdown" => Ok(format_as_markdown(&self.document)),
-            "json" => serde_json::to_string_pretty(&self.document).map_err(|e| e.to_string()),
-            "csv" => Ok(format_as_csv(&self.document)),
+            "md" | "markdown" => Ok(format_as_markdown(&final_text)),
+            "json" => serde_json::to_string_pretty(&self.source).map_err(|e| e.to_string()),
+            "csv" => Ok(format_as_csv(&with_notes)),
             "ans" | "ansi" => {
                 let options = AnsiOptions {
                     terminal_width: self.layout.width.max(20) as usize,
                     color_depth: ColorDepth::Auto,
                 };
-                export_to_ansi_with_options(&self.document, &options).map_err(|e| e.to_string())
+                export_to_ansi_with_options(&with_notes, &options).map_err(|e| e.to_string())
             }
-            _ => Ok(format_as_text(&self.document)),
+            _ => Ok(format_as_text(&with_notes)),
         };
         let written = text.and_then(|t| {
             std::fs::write(&path, &t)

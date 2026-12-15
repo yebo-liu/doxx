@@ -19,6 +19,8 @@ const G: &[Hint] = &[
     h("E", "End of previous WORD"),
     h("j", "Down a line"),
     h("k", "Up a line"),
+    h("r", "Review: markup, final, original"),
+    h("x", "Open link or cited work"),
 ];
 
 const Z: &[Hint] = &[
@@ -41,9 +43,28 @@ const Z: &[Hint] = &[
 
 const BIG_Z: &[Hint] = &[h("Z", "Quit"), h("Q", "Quit")];
 
-const BRACKET_BACK: &[Hint] = &[h("[", "Previous section")];
+const BRACKET_BACK: &[Hint] = &[
+    h("[", "Previous section"),
+    h("c", "Previous change"),
+    h("a", "Previous comment"),
+    h("r", "Previous citation"),
+    h("n", "Previous note"),
+];
 
-const BRACKET_FWD: &[Hint] = &[h("]", "Next section")];
+const BRACKET_FWD: &[Hint] = &[
+    h("]", "Next section"),
+    h("c", "Next change"),
+    h("a", "Next comment"),
+    h("r", "Next citation"),
+    h("n", "Next note"),
+];
+
+const WINDOW: &[Hint] = &[
+    h("w", "Other window"),
+    h("h", "Text"),
+    h("l", "Sidebar"),
+    h("p", "Previous window"),
+];
 
 const MARK: &[Hint] = &[h("a-z", "Set a mark")];
 
@@ -107,6 +128,7 @@ pub fn hints(kind: PendingKind) -> &'static [Hint] {
         PendingKind::Object { around: false } => INNER,
         PendingKind::Object { around: true } => AROUND,
         PendingKind::Yank => YANK,
+        PendingKind::Window => WINDOW,
     }
 }
 
@@ -116,7 +138,7 @@ mod tests {
     use crate::vim::{Feed, VimParser};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    const KINDS: [PendingKind; 12] = [
+    const KINDS: [PendingKind; 13] = [
         PendingKind::G,
         PendingKind::Z,
         PendingKind::BigZ,
@@ -129,10 +151,15 @@ mod tests {
         PendingKind::Object { around: false },
         PendingKind::Object { around: true },
         PendingKind::Yank,
+        PendingKind::Window,
     ];
 
     /// A character key as a terminal reports it: upper-case letters carry Shift.
     fn key(c: char) -> KeyEvent {
+        if c.is_ascii_control() {
+            let letter = (c as u8 + b'a' - 1) as char;
+            return KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL);
+        }
         let mods = if c.is_ascii_uppercase() {
             KeyModifiers::SHIFT
         } else {
@@ -156,6 +183,7 @@ mod tests {
             PendingKind::Object { around: false } => "yi",
             PendingKind::Object { around: true } => "ya",
             PendingKind::Yank => "y",
+            PendingKind::Window => "\u{17}",
         }
     }
 

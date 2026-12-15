@@ -66,6 +66,8 @@ pub enum SetArg {
 pub enum OptKind {
     Bool,
     Number,
+    /// A word, such as `review=final`.
+    Text,
 }
 
 /// An option `:set` knows.
@@ -86,6 +88,7 @@ pub const OPTIONS: &[OptionSpec] = &[
     opt("color", "color", OptKind::Bool),
     opt("whichkey", "wk", OptKind::Bool),
     opt("foldlevel", "fdl", OptKind::Number),
+    opt("review", "rv", OptKind::Text),
 ];
 
 const fn opt(name: &'static str, short: &'static str, kind: OptKind) -> OptionSpec {
@@ -246,7 +249,7 @@ fn set_arg(arg: &str) -> Result<SetArg, String> {
     let invalid = || format!("E474: Invalid argument: {arg}");
     let bool_only = |opt: &OptionSpec, arg: fn(String) -> SetArg| match opt.kind {
         OptKind::Bool => Ok(arg(opt.name.to_string())),
-        OptKind::Number => Err(invalid()),
+        OptKind::Number | OptKind::Text => Err(invalid()),
     };
 
     if arg == "all" {
@@ -260,6 +263,8 @@ fn set_arg(arg: &str) -> Result<SetArg, String> {
                 Ok(n) => Ok(SetArg::Assign(opt.name.to_string(), n.to_string())),
                 Err(_) => Err(format!("E521: Number required after =: {arg}")),
             },
+            OptKind::Text if value.is_empty() => Err(invalid()),
+            OptKind::Text => Ok(SetArg::Assign(opt.name.to_string(), value.to_string())),
         };
     }
     if let Some(name) = arg.strip_suffix('?') {
@@ -272,7 +277,7 @@ fn set_arg(arg: &str) -> Result<SetArg, String> {
     if let Some(opt) = option(arg) {
         return Ok(match opt.kind {
             OptKind::Bool => SetArg::On(opt.name.to_string()),
-            OptKind::Number => SetArg::Query(opt.name.to_string()),
+            OptKind::Number | OptKind::Text => SetArg::Query(opt.name.to_string()),
         });
     }
     if let Some(opt) = arg.strip_prefix("no").and_then(option) {
@@ -508,6 +513,30 @@ mod tests {
     }
 
     #[test]
+    fn text_options_take_a_word() {
+        assert_eq!(
+            parse("set review=final"),
+            Ok(Ex::Set(vec![SetArg::Assign(
+                "review".into(),
+                "final".into()
+            )]))
+        );
+        assert_eq!(
+            parse("set rv=original"),
+            Ok(Ex::Set(vec![SetArg::Assign(
+                "review".into(),
+                "original".into()
+            )]))
+        );
+        assert_eq!(
+            parse("set rv"),
+            Ok(Ex::Set(vec![SetArg::Query("review".into())]))
+        );
+        assert_eq!(err("set norv"), "E474: Invalid argument: norv");
+        assert_eq!(err("set review="), "E474: Invalid argument: review=");
+    }
+
+    #[test]
     fn options_by_long_or_short_name() {
         let names: Vec<_> = OPTIONS.iter().map(|o| (o.name, o.short, o.kind)).collect();
         assert_eq!(
@@ -520,6 +549,7 @@ mod tests {
                 ("color", "color", OptKind::Bool),
                 ("whichkey", "wk", OptKind::Bool),
                 ("foldlevel", "fdl", OptKind::Number),
+                ("review", "rv", OptKind::Text),
             ]
         );
         for o in OPTIONS {
@@ -671,6 +701,7 @@ mod tests {
                 "set color",
                 "set foldlevel",
                 "set images",
+                "set review",
                 "set scrolloff",
                 "set smoothscroll",
                 "set textwidth",

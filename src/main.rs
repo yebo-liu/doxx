@@ -234,7 +234,7 @@ async fn main() -> Result<()> {
     }
 
     // Start terminal UI; the figures extracted for it are only needed while it runs
-    let document = with_notes(view(&document, ViewMode::Final));
+    // The viewer reads tracked changes through its review mode.
     let result = ui::run_viewer(document, &cli, &cfg).await;
     image_extractor::remove_run_dir();
     result?;

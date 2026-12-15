@@ -368,6 +368,7 @@ smooth_scroll = true    # animate page moves (about 100 ms; any key finishes it)
 restore_position = true # reopen each document where you left it
 which_key = true        # after a prefix key (g, z, [, ', y...), list what can follow
 which_key_delay = 400   # milliseconds before that list opens
+review = "markup"       # tracked changes at start: "markup", "final" or "original"
 ```
 
 doxx remembers, per document, the cursor position, the marks `a`-`z`, closed folds, and recent searches and commands.
@@ -403,11 +404,18 @@ With the `vim` preset (the default) doxx shows a cursor and reads like vim in no
 | `zM` `zR`, `zm` `zr` | Close / open all sections, one heading level more / less |
 | `zj` `zk` | Next / previous section |
 | `:` | Command line (see below) |
+| `gr` | Tracked changes: Markup (both sides) → Final → Original |
+| `]c` `[c`, `]a` `[a`, `]r` `[r`, `]n` `[n` | Next / previous tracked change, comment, citation, note reference |
+| `K` | Details of what is under the cursor: comment thread, change author and date, the cited works, the note, the link |
+| `gx` | Open the link, or the cited work's DOI, in the browser |
+| `R` | Review sidebar: comments, changes, citations and notes, following the cursor (`Ctrl-w w` to focus it, then `j`/`k`, `Enter`, `h`/`l` for tabs, `K`, `Esc`) |
 | `o` | Outline (`j`/`k` and `Enter` to jump, `o` or `Esc` to close) |
 | `F1` | Help |
 | `q` | Quit |
 
 Yanked text goes to the system clipboard, or through the terminal (OSC 52) over SSH. The mouse wheel scrolls, a click places the cursor and a drag selects.
+
+**Review.** Word documents with tracked changes open in Markup: insertions underlined (green), deletions struck through (red), commented text highlighted, citations cyan and links blue. The status bar shows the mode. Footnotes and endnotes appear as superscript numbers and are listed at the end of the document.
 
 A closed section shows its heading and `⋯ N lines`. Searching, jumping to a mark or choosing a heading in the outline opens the sections it lands in. After a prefix key such as `g`, `z`, `[`, `m`, `'` or `y`, a short pause lists what can follow (marks show their line).
 
@@ -417,10 +425,10 @@ A closed section shows its heading and `⋯ N lines`. Searching, jumping to a ma
 |---------|--------|
 | `:42`, `:$` | Go to line 42, to the last line |
 | `:noh` | Hide search highlights |
-| `:set so=3`, `:set tw=80`, `:set noimages`, `:set color!`, `:set so?`, `:set` | Change, toggle or show an option for this session: `scrolloff`, `textwidth` (the column cap, 0 = full width), `smoothscroll`, `images`, `color`, `whichkey`, `foldlevel` |
+| `:set so=3`, `:set tw=80`, `:set noimages`, `:set color!`, `:set so?`, `:set` | Change, toggle or show an option for this session: `scrolloff`, `textwidth` (the column cap, 0 = full width), `smoothscroll`, `images`, `color`, `whichkey`, `foldlevel`, `review` (`:set rv=final`) |
 | `:marks`, `:delm a`, `:delm!` | List marks, delete marks |
 | `:foldclose`, `:foldopen` (`!` for every level) | Like `zc` / `zo` |
-| `:w notes.md` | Export the document: `.md`, `.txt`, `.json`, `.csv` or `.ansi` by extension (`:w!` overwrites) |
+| `:w notes.md` | Export the document (final text): `.md`, `.txt`, `.json`, `.csv` or `.ansi` by extension (`:w!` overwrites) |
 | `:%y`, `:y` | Copy the document, copy the cursor line |
 | `:toc`, `:help`, `:q` | Outline, help, quit |
 

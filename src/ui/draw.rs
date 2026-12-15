@@ -31,7 +31,28 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         .split(f.area());
 
     match app.view {
-        View::Document => draw_document(f, rows[0], app),
+        View::Document => {
+            let side = if app.sidebar.is_some() {
+                super::review::sidebar_width(rows[0].width)
+            } else {
+                0
+            };
+            if side > 0 {
+                let text = Rect {
+                    width: rows[0].width - side,
+                    ..rows[0]
+                };
+                let bar = Rect {
+                    x: text.right(),
+                    width: side,
+                    ..rows[0]
+                };
+                draw_document(f, text, app);
+                app.draw_sidebar(f, bar);
+            } else {
+                draw_document(f, rows[0], app);
+            }
+        }
         View::Outline => draw_outline(f, rows[0], app),
     }
     draw_status(f, rows[1], app);
@@ -52,6 +73,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         };
         clear(f, area);
         panel.render(area, f.buffer_mut());
+    }
+
+    if app.popup.is_some() {
+        app.draw_popup(f, app.text_area);
     }
 
     if app.show_help {
@@ -192,6 +217,12 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     let room = (area.width as usize)
         .saturating_sub(badge.width() + right.width())
         .saturating_sub(1);
+    let review = if app.has_changes {
+        format!(" {} ", super::review::mode_name(app.review).to_uppercase())
+    } else {
+        String::new()
+    };
+    let room = room.saturating_sub(review.width());
     let left = truncate(&left, room);
     let pad = room.saturating_sub(left.width()) + 1;
     let line = Line::from(vec![
@@ -200,6 +231,13 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
             Style::default()
                 .fg(Color::Black)
                 .bg(badge_bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            review,
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(left, base),
@@ -280,6 +318,15 @@ const VIM_HELP: &[(&str, &str)] = &[
         "Command",
         ":42  :set so=3  :set tw=80  :w notes.md  :marks  :noh  :q",
     ),
+    (
+        "Review",
+        "gr markup/final/original   R sidebar   Ctrl-w w focus it",
+    ),
+    (
+        "",
+        "]c [c change   ]a [a comment   ]r [r citation   ]n [n note",
+    ),
+    ("", "K details under the cursor   gx open link or DOI"),
     (
         "Other",
         "o outline   F1 help   q quit   mouse: click, drag, wheel",
@@ -394,7 +441,7 @@ fn truncate(s: &str, width: usize) -> String {
 
 /// Clear `area`, including wide characters that start just left of it and
 /// would otherwise spill over its left border.
-fn clear(f: &mut Frame, area: Rect) {
+pub(super) fn clear(f: &mut Frame, area: Rect) {
     let buf = f.buffer_mut();
     if area.x > buf.area.x {
         for y in area.y..area.bottom() {

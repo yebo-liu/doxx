@@ -5,6 +5,7 @@ mod command;
 mod draw;
 mod figures;
 mod noninteractive;
+mod review;
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -42,6 +43,7 @@ use crate::{
 };
 use command::CmdLine;
 use figures::Figures;
+use review::{Popup, Sidebar};
 
 /// Length of an animated page move.
 const ANIMATION: Duration = Duration::from_millis(100);
@@ -69,7 +71,17 @@ struct Startup {
 }
 
 pub struct App {
+    /// The document as loaded, with every tracked change.
+    source: Document,
+    /// `source` as the review mode reads it, with notes at the end.
     pub document: Document,
+    review: crate::document::view::ViewMode,
+    /// The document has tracked changes (the status bar shows the mode).
+    has_changes: bool,
+    sidebar: Option<Sidebar>,
+    /// Where the sidebar was drawn last.
+    sidebar_area: Rect,
+    popup: Option<Popup>,
     layout: DocLayout,
     /// (text width, text height) the layout was built for.
     layout_key: (u16, u16),
@@ -165,7 +177,13 @@ impl App {
                 page: cli.page,
                 outline: cli.outline,
             }),
-            document,
+            has_changes: review::has_changes(&document),
+            sidebar: None,
+            sidebar_area: Rect::default(),
+            popup: None,
+            review: config.display.review(),
+            document: review::derive(&document, config.display.review()),
+            source: document,
         }
     }
 
@@ -335,6 +353,10 @@ impl App {
         if self.panel.take().is_some() {
             return false;
         }
+        if self.popup.is_some() {
+            self.popup_key(key);
+            return false;
+        }
         if self.view == View::Outline {
             return self.outline_key(key);
         }
@@ -342,6 +364,9 @@ impl App {
             return self.cmdline_key(key);
         }
         self.message = None;
+        if self.sidebar.as_ref().is_some_and(|s| s.focused) {
+            return self.sidebar_key(key);
+        }
         self.message_is_error = false;
         let outcome = if self.reader.mode == Mode::Prompt {
             self.reader.prompt_key(&self.layout, key)
@@ -435,13 +460,16 @@ impl App {
             Outcome::OpenOutline => self.open_outline(),
             Outcome::ToggleHelp => self.show_help = !self.show_help,
             Outcome::CopyDocument => {
-                let text = crate::export::format_as_text(&self.document);
+                use crate::document::view::{view, with_notes, ViewMode};
+                let final_text = with_notes(view(&self.source, ViewMode::Final));
+                let text = crate::export::format_as_text(&final_text);
                 self.message = Some(match self.copy(&text) {
                     Ok(()) => "Copied the document to the clipboard".into(),
                     Err(e) => e,
                 });
             }
             Outcome::CommandLine => self.cmdline = Some(CmdLine::default()),
+            Outcome::App(cmd) => self.app_command(cmd),
             Outcome::Animate { from_top } => {
                 if self.smooth_scroll {
                     self.anim = Some(Animation {
@@ -483,7 +511,10 @@ impl App {
                 self.reader
                     .apply(&self.layout, scroll_n(Scroll::LineDown, 3));
             }
+            (View::Document, MouseEventKind::Down(MouseButton::Left))
+                if self.sidebar_click(mouse.column, mouse.row) => {}
             (View::Document, MouseEventKind::Down(MouseButton::Left)) => {
+                self.popup = None;
                 if let Some(p) = self.mouse_pos(mouse) {
                     self.reader.click(&self.layout, p);
                 }
@@ -689,6 +720,7 @@ fn save_app_state(app: &App) {
 
 pub async fn run_viewer(document: Document, cli: &Cli, config: &Config) -> Result<()> {
     if !cli.force_ui && !IsTty::is_tty(&io::stdout()) {
+        let document = review::derive(&document, crate::document::view::ViewMode::Final);
         return noninteractive::run_non_interactive(document, cli).await;
     }
 

@@ -7,6 +7,7 @@
 pub mod fold;
 pub mod labels;
 pub mod marks;
+pub mod review;
 pub mod search;
 mod select;
 pub mod text;

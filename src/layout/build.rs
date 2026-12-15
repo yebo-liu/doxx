@@ -9,7 +9,7 @@ use super::line::LineBuilder;
 use super::wrap::{graphemes, plain_graphemes, run_style, wrap, Grapheme};
 use super::*;
 use crate::document::{
-    DocumentElement, FormattedRun, ListItem, TableCell, TableData, TextAlignment,
+    DocumentElement, FormattedRun, ListItem, RevisionKind, TableCell, TableData, TextAlignment,
 };
 
 pub(super) fn build(doc: &Document, width: u16, opts: &LayoutOptions) -> DocLayout {
@@ -17,6 +17,7 @@ pub(super) fn build(doc: &Document, width: u16, opts: &LayoutOptions) -> DocLayo
         width: width.max(1),
         color: opts.color,
         opts,
+        open: HashMap::new(),
         out: DocLayout {
             width,
             sections: sections(doc),
@@ -52,6 +53,7 @@ pub(super) fn build(doc: &Document, width: u16, opts: &LayoutOptions) -> DocLayo
     if let Some(f) = fold {
         b.hide(f);
     }
+    b.out.anchors.sort_by_key(|a| (a.start, a.kind));
     // The separator after the last element would make G land on nothing.
     let out = &mut b.out;
     while out.lines.len() > 1 && out.lines.last().is_some_and(|v| v.kind == LineKind::Blank) {
@@ -105,6 +107,8 @@ struct Builder<'a> {
     color: bool,
     opts: &'a LayoutOptions,
     out: DocLayout,
+    /// The anchor of each comment and citation seen so far, to extend it.
+    open: HashMap<(AnchorKind, usize), usize>,
 }
 
 impl Builder<'_> {
@@ -259,9 +263,118 @@ impl Builder<'_> {
         self.blank();
     }
 
+    /// Record the anchors of `runs`, the text of `block`.
+    fn anchors(&mut self, block: usize, runs: &[FormattedRun]) {
+        let mut ch = 0;
+        for run in runs {
+            let len = run.text.chars().count();
+            if len == 0 {
+                continue;
+            }
+            let start = TextPos { block, ch };
+            let end = TextPos {
+                block,
+                ch: ch + len - 1,
+            };
+            ch += len;
+            let m = &run.meta;
+            if let Some(rev) = &m.change {
+                let kind = match rev.kind {
+                    RevisionKind::Insert => AnchorKind::Insert,
+                    RevisionKind::Delete => AnchorKind::Delete,
+                };
+                let out = &mut self.out;
+                let last = out
+                    .anchors
+                    .iter_mut()
+                    .rev()
+                    .find(|a| matches!(a.kind, AnchorKind::Insert | AnchorKind::Delete));
+                match last {
+                    Some(a)
+                        if a.kind == kind
+                            && a.end.block == block
+                            && a.end.ch + 1 == start.ch
+                            && out.changes[a.id] == *rev =>
+                    {
+                        a.end = end
+                    }
+                    _ => {
+                        out.changes.push(rev.clone());
+                        let id = out.changes.len() - 1;
+                        out.anchors.push(Anchor {
+                            kind,
+                            id,
+                            start,
+                            end,
+                        });
+                    }
+                }
+            }
+            let spans = m
+                .comments
+                .iter()
+                .map(|&i| (AnchorKind::Comment, i))
+                .chain(m.citation.map(|i| (AnchorKind::Citation, i)));
+            for key in spans {
+                match self.open.get(&key) {
+                    Some(&a) => self.out.anchors[a].end = end,
+                    None => {
+                        self.open.insert(key, self.out.anchors.len());
+                        self.out.anchors.push(Anchor {
+                            kind: key.0,
+                            id: key.1,
+                            start,
+                            end,
+                        });
+                    }
+                }
+            }
+            if let Some(i) = m.note {
+                self.out.anchors.push(Anchor {
+                    kind: AnchorKind::Note,
+                    id: i,
+                    start,
+                    end,
+                });
+            }
+            if let Some(url) = &m.link {
+                let out = &mut self.out;
+                let last = out
+                    .anchors
+                    .iter_mut()
+                    .rev()
+                    .find(|a| a.kind == AnchorKind::Link);
+                match last {
+                    Some(a)
+                        if a.end.block == block
+                            && a.end.ch + 1 == start.ch
+                            && out.links[a.id] == *url =>
+                    {
+                        a.end = end
+                    }
+                    _ => {
+                        out.links.push(url.clone());
+                        out.anchors.push(Anchor {
+                            kind: AnchorKind::Link,
+                            id: out.links.len() - 1,
+                            start,
+                            end,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     fn paragraph(&mut self, index: usize, runs: &[FormattedRun]) {
         let text: String = runs.iter().map(|r| r.text.as_str()).collect();
         let block = self.begin_block(index, BlockKind::Paragraph, text, true);
+        if runs.is_empty() {
+            // Emptied by the review mode: kept as a block so indices stay put.
+            self.end_block(block);
+            return;
+        }
+        self.anchors(block, runs);
         let gs = graphemes(runs, self.color);
         self.wrapped(&gs, block, ("", Style::default()), "");
         self.end_block(block);
@@ -270,21 +383,31 @@ impl Builder<'_> {
 
     fn list(&mut self, index: usize, items: &[ListItem], ordered: bool) {
         let bullet_style = self.style(Color::Cyan);
-        for (n, item) in items.iter().enumerate() {
+        let mut shown = 0;
+        for item in items {
+            let text: String = item.runs.iter().map(|r| r.text.as_str()).collect();
+            let block = self.begin_block(index, BlockKind::ListItem, text, true);
+            if item.runs.is_empty() {
+                // Emptied by the review mode: kept as a block so indices stay put.
+                self.end_block(block);
+                continue;
+            }
+            shown += 1;
             let nest = "  ".repeat(item.level as usize);
             let bullet = if ordered {
-                format!("{nest}{}. ", n + 1)
+                format!("{nest}{shown}. ")
             } else {
                 format!("{nest}• ")
             };
-            let text: String = item.runs.iter().map(|r| r.text.as_str()).collect();
-            let block = self.begin_block(index, BlockKind::ListItem, text, true);
+            self.anchors(block, &item.runs);
             let gs = graphemes(&item.runs, self.color);
             let rest = " ".repeat(bullet.width());
             self.wrapped(&gs, block, (&bullet, bullet_style), &rest);
             self.end_block(block);
         }
-        self.blank();
+        if shown > 0 {
+            self.blank();
+        }
     }
 
     fn table(&mut self, index: usize, table: &TableData) {
@@ -549,5 +672,148 @@ mod tests {
         assert_eq!(truncate_to_width("abcdef", 4), ("abc", true));
         assert_eq!(truncate_to_width("古地磁学", 5), ("古地", true));
         assert_eq!(truncate_to_width("abc", 0), ("", false));
+    }
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::*;
+    use crate::document::{Revision, RunMeta};
+    use crate::layout::test_util::{doc, run};
+
+    fn meta_run(text: &str, meta: RunMeta) -> FormattedRun {
+        FormattedRun { meta, ..run(text) }
+    }
+
+    fn ins(author: &str) -> RunMeta {
+        RunMeta {
+            change: Some(Revision {
+                kind: RevisionKind::Insert,
+                author: author.into(),
+                date: String::new(),
+            }),
+            ..RunMeta::default()
+        }
+    }
+
+    fn tp(block: usize, ch: usize) -> TextPos {
+        TextPos { block, ch }
+    }
+
+    #[test]
+    fn anchors_follow_runs_and_merge_changes() {
+        let comment = RunMeta {
+            comments: vec![0],
+            ..RunMeta::default()
+        };
+        let d = doc(vec![
+            DocumentElement::Paragraph {
+                runs: vec![
+                    run("ab"),
+                    meta_run("cd", ins("A")),
+                    meta_run("ef", ins("A")),
+                    meta_run("gh", ins("B")),
+                    meta_run("ij", comment.clone()),
+                ],
+            },
+            DocumentElement::Paragraph {
+                runs: vec![meta_run("kl", comment), run("mn")],
+            },
+        ]);
+        let l = DocLayout::build(&d, 40, &LayoutOptions::default());
+        let got: Vec<_> = l.anchors.iter().map(|a| (a.kind, a.start, a.end)).collect();
+        assert_eq!(
+            got,
+            vec![
+                // Adjacent runs of one revision are one change.
+                (AnchorKind::Insert, tp(0, 2), tp(0, 5)),
+                (AnchorKind::Insert, tp(0, 6), tp(0, 7)),
+                // A comment spans paragraphs.
+                (AnchorKind::Comment, tp(0, 8), tp(1, 1)),
+            ]
+        );
+        assert_eq!(l.changes.len(), 2);
+        assert_eq!(l.changes[1].author, "B");
+    }
+
+    #[test]
+    fn notes_links_and_citations_are_anchors() {
+        let d = doc(vec![DocumentElement::Paragraph {
+            runs: vec![
+                meta_run(
+                    "site",
+                    RunMeta {
+                        link: Some("https://x.org".into()),
+                        ..RunMeta::default()
+                    },
+                ),
+                meta_run(
+                    "¹",
+                    RunMeta {
+                        note: Some(0),
+                        ..RunMeta::default()
+                    },
+                ),
+                meta_run(
+                    "(Doe, 2020)",
+                    RunMeta {
+                        citation: Some(3),
+                        ..RunMeta::default()
+                    },
+                ),
+            ],
+        }]);
+        let l = DocLayout::build(&d, 40, &LayoutOptions::default());
+        let kinds: Vec<_> = l.anchors.iter().map(|a| (a.kind, a.id)).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (AnchorKind::Link, 0),
+                (AnchorKind::Note, 0),
+                (AnchorKind::Citation, 3)
+            ]
+        );
+        assert_eq!(l.links, vec!["https://x.org".to_string()]);
+        assert_eq!(l.anchors[2].end, tp(0, 15));
+    }
+
+    #[test]
+    fn emptied_blocks_draw_nothing_but_keep_their_index() {
+        use crate::layout::test_util::para;
+        let d = doc(vec![
+            para("one"),
+            DocumentElement::Paragraph { runs: vec![] },
+            DocumentElement::List {
+                items: vec![
+                    crate::document::ListItem {
+                        runs: vec![],
+                        level: 0,
+                    },
+                    crate::document::ListItem {
+                        runs: vec![run("kept")],
+                        level: 0,
+                    },
+                ],
+                ordered: true,
+            },
+            para("two"),
+        ]);
+        let l = DocLayout::build(&d, 40, &LayoutOptions::default());
+        assert_eq!(l.blocks.len(), 5);
+        assert!(l.blocks[1].lines.is_empty());
+        assert!(l.blocks[2].lines.is_empty());
+        let text: Vec<String> = l
+            .lines
+            .iter()
+            .map(|v| {
+                v.cells
+                    .iter()
+                    .map(|c| c.c)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(text, vec!["one", "", "1. kept", "", "two"]);
     }
 }

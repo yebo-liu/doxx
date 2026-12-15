@@ -9,7 +9,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{
-    Command, Feed, FindKind, Fold, Motion, PendingKind, Scroll, TextObject, VisualKind, YankTarget,
+    Command, Feed, FindKind, Fold, Motion, PendingKind, ReviewKind, Scroll, TextObject, VisualKind,
+    WindowCmd, YankTarget,
 };
 
 /// A key that waits for one more key.
@@ -31,6 +32,8 @@ enum Prefix {
     Find(FindKind),
     /// `i` or `a` after `y` or in visual mode: the next key names the object.
     Object { around: bool },
+    /// `Ctrl-w`: `w`, `h`, `l`, `p`.
+    Window,
 }
 
 impl Prefix {
@@ -52,6 +55,7 @@ impl Prefix {
             Prefix::Quote { exact } => PendingKind::Quote { exact },
             Prefix::Find(_) => PendingKind::Find,
             Prefix::Object { around } => PendingKind::Object { around },
+            Prefix::Window => PendingKind::Window,
         }
     }
 }
@@ -293,6 +297,8 @@ fn lookup(key: Key, count: Option<usize>, visual: bool, yanking: bool) -> Option
             's' => Cmd(Command::Label { structural: false }),
             'S' => Cmd(Command::Label { structural: true }),
             ':' => Cmd(Command::CommandLine),
+            'R' => Cmd(Command::ToggleSidebar),
+            'K' => Cmd(Command::Popup),
 
             'y' if visual => Cmd(Command::Yank {
                 target: YankTarget::Selection,
@@ -340,6 +346,7 @@ fn lookup(key: Key, count: Option<usize>, visual: bool, yanking: bool) -> Option
             'o' => Cmd(Command::JumpOlder { count }),
             // Most terminals send Ctrl-i as Tab; some report it as is.
             'i' => Cmd(Command::JumpNewer { count }),
+            'w' => Pre(Prefix::Window),
             _ => return None,
         },
         Key::Special(code) => match code {
@@ -363,13 +370,19 @@ fn lookup(key: Key, count: Option<usize>, visual: bool, yanking: bool) -> Option
 fn complete(prefix: Prefix, key: Key) -> Option<Action> {
     use Action::{Command as Cmd, Motion as Mv, Object as Obj, Scroll as Sc};
 
-    let Key::Char(c) = key else { return None };
+    let c = match (prefix, key) {
+        (Prefix::Window, Key::Ctrl('w')) => 'w',
+        (_, Key::Char(c)) => c,
+        _ => return None,
+    };
     let action = match (prefix, c) {
         (Prefix::G, 'g') => Mv(Motion::FileStart),
         (Prefix::G, 'e') => Mv(Motion::WordEndBack { big: false }),
         (Prefix::G, 'E') => Mv(Motion::WordEndBack { big: true }),
         (Prefix::G, 'j') => Mv(Motion::Down),
         (Prefix::G, 'k') => Mv(Motion::Up),
+        (Prefix::G, 'r') => Cmd(Command::CycleReview),
+        (Prefix::G, 'x') => Cmd(Command::OpenLink),
         (Prefix::Z, 'z') => Sc(Scroll::CursorCenter),
         (Prefix::Z, 't') => Sc(Scroll::CursorTop),
         (Prefix::Z, 'b') => Sc(Scroll::CursorBottom),
@@ -379,6 +392,19 @@ fn complete(prefix: Prefix, key: Key) -> Option<Action> {
         (Prefix::BigZ, 'Z' | 'Q') => Cmd(Command::Quit),
         (Prefix::Bracket { forward: false }, '[') => Mv(Motion::SectionBack),
         (Prefix::Bracket { forward: true }, ']') => Mv(Motion::SectionFwd),
+        (Prefix::Bracket { forward }, 'c' | 'a' | 'r' | 'n') => Mv(Motion::Review {
+            kind: match c {
+                'c' => ReviewKind::Change,
+                'a' => ReviewKind::Comment,
+                'r' => ReviewKind::Citation,
+                _ => ReviewKind::Note,
+            },
+            forward,
+        }),
+        (Prefix::Window, 'w') => Cmd(Command::Window(WindowCmd::Next)),
+        (Prefix::Window, 'h') => Cmd(Command::Window(WindowCmd::Left)),
+        (Prefix::Window, 'l') => Cmd(Command::Window(WindowCmd::Right)),
+        (Prefix::Window, 'p') => Cmd(Command::Window(WindowCmd::Previous)),
         (Prefix::Find(kind), c) => Mv(Motion::Find { kind, c }),
         (Prefix::Mark, 'a'..='z') => Cmd(Command::SetMark(c)),
         (Prefix::Quote { exact }, 'a'..='z') => Cmd(Command::JumpMark { mark: c, exact }),
@@ -934,7 +960,7 @@ mod tests {
     #[test]
     fn unknown_sequence_is_ignored_and_resets() {
         let mut p = VimParser::default();
-        assert_eq!(feed_str(&mut p, "5gx", false).pop(), Some(Feed::Ignored));
+        assert_eq!(feed_str(&mut p, "5gq", false).pop(), Some(Feed::Ignored));
         assert!(p.is_idle());
         assert_eq!(p.feed(key('j'), false), mv(Down, None));
         // The key that breaks a sequence is not reread as a command of its own.
@@ -942,6 +968,45 @@ mod tests {
         assert_eq!(last("zl"), Feed::Ignored);
         assert_eq!(last("mG"), Feed::Ignored);
         assert_eq!(last("g2"), Feed::Ignored);
+    }
+
+    #[test]
+    fn review_keys() {
+        use crate::vim::{ReviewKind, WindowCmd};
+        let review = |kind, forward| mv(Motion::Review { kind, forward }, None);
+        assert_eq!(last("]c"), review(ReviewKind::Change, true));
+        assert_eq!(last("[c"), review(ReviewKind::Change, false));
+        assert_eq!(last("]a"), review(ReviewKind::Comment, true));
+        assert_eq!(last("[r"), review(ReviewKind::Citation, false));
+        assert_eq!(last("]n"), review(ReviewKind::Note, true));
+        assert_eq!(
+            last("3]c"),
+            mv(
+                Motion::Review {
+                    kind: ReviewKind::Change,
+                    forward: true
+                },
+                Some(3)
+            )
+        );
+        assert_eq!(last("gr"), cmd(Command::CycleReview));
+        assert_eq!(last("gx"), cmd(Command::OpenLink));
+        assert_eq!(last("R"), cmd(Command::ToggleSidebar));
+        assert_eq!(last("K"), cmd(Command::Popup));
+        let mut p = VimParser::default();
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        assert!(matches!(p.feed(ctrl('w'), false), Feed::Pending(_)));
+        assert_eq!(
+            p.feed(ctrl('w'), false),
+            cmd(Command::Window(WindowCmd::Next))
+        );
+        p.feed(ctrl('w'), false);
+        assert_eq!(
+            p.feed(key('l'), false),
+            cmd(Command::Window(WindowCmd::Right))
+        );
+        p.feed(ctrl('w'), false);
+        assert_eq!(p.feed(key('x'), false), Feed::Ignored);
     }
 
     #[test]

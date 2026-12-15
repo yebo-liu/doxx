@@ -19,7 +19,7 @@ use std::ops::Range;
 use ratatui::text::Span;
 use serde::{Deserialize, Serialize};
 
-use crate::document::Document;
+use crate::document::{Document, Revision};
 
 pub use search::{search, Match, Query};
 
@@ -149,6 +149,36 @@ pub struct Section {
     pub block: usize,
 }
 
+/// What an [`Anchor`] marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AnchorKind {
+    Insert,
+    Delete,
+    Comment,
+    Citation,
+    Note,
+    Link,
+}
+
+/// A stretch of text that carries review meta: a tracked change, a comment's
+/// range, a citation, a note reference or a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Anchor {
+    pub kind: AnchorKind,
+    /// Comment, citation or note index in the document; for changes an index
+    /// into [`DocLayout::changes`], for links into [`DocLayout::links`].
+    pub id: usize,
+    pub start: TextPos,
+    /// Inclusive.
+    pub end: TextPos,
+}
+
+impl Anchor {
+    pub fn contains(&self, t: TextPos) -> bool {
+        self.start <= t && t <= self.end
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct DocLayout {
     pub width: u16,
@@ -160,6 +190,12 @@ pub struct DocLayout {
     pub figures: Vec<FigureRef>,
     /// Every heading's section, in document order.
     pub sections: Vec<Section>,
+    /// Review marks, sorted by start.
+    pub anchors: Vec<Anchor>,
+    /// The revision of each change anchor.
+    pub changes: Vec<Revision>,
+    /// The target of each link anchor.
+    pub links: Vec<String>,
 }
 
 impl DocLayout {

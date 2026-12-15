@@ -1,0 +1,990 @@
+//! Review: Markup / Final / Original, the annotation sidebar, the `K` popup
+//! and `gx`. See `docs/superpowers/specs/2026-12-15-review-view-design.md`.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Tabs, Wrap},
+    Frame,
+};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::App;
+use crate::document::view::{view_in_place, with_notes, ViewMode};
+use crate::document::{Citation, CitedItem, Document, NoteKind, Revision, RevisionKind};
+use crate::layout::{Anchor, AnchorKind, DocLayout, TextPos};
+use crate::reader::review;
+use crate::vim::{Command, WindowCmd};
+
+/// Sidebar width when the screen is wide enough.
+const SIDEBAR_WIDTH: u16 = 42;
+/// The narrowest sidebar worth showing.
+const MIN_SIDEBAR: u16 = 24;
+/// The text keeps at least this many columns next to the sidebar.
+const MIN_TEXT: u16 = 40;
+
+/// The document as `mode` reads it, with its notes at the end. Element
+/// indices are the same in every mode.
+pub fn derive(source: &Document, mode: ViewMode) -> Document {
+    with_notes(view_in_place(source, mode))
+}
+
+/// True when any run is a tracked insertion or deletion.
+pub fn has_changes(doc: &Document) -> bool {
+    use crate::document::DocumentElement as E;
+    doc.elements.iter().any(|e| match e {
+        E::Paragraph { runs } => runs.iter().any(|r| r.meta.change.is_some()),
+        E::List { items, .. } => items
+            .iter()
+            .any(|i| i.runs.iter().any(|r| r.meta.change.is_some())),
+        _ => false,
+    })
+}
+
+pub fn mode_name(mode: ViewMode) -> &'static str {
+    match mode {
+        ViewMode::Markup => "markup",
+        ViewMode::Final => "final",
+        ViewMode::Original => "original",
+    }
+}
+
+pub fn parse_mode(s: &str) -> Option<ViewMode> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "markup" | "m" => Some(ViewMode::Markup),
+        "final" | "f" => Some(ViewMode::Final),
+        "original" | "o" => Some(ViewMode::Original),
+        _ => None,
+    }
+}
+
+/// Columns for the sidebar on a screen `total` wide; 0 when it does not fit.
+pub fn sidebar_width(total: u16) -> u16 {
+    let w = SIDEBAR_WIDTH.min(total / 3).max(MIN_SIDEBAR);
+    if total.saturating_sub(w) < MIN_TEXT {
+        0
+    } else {
+        w
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Comments,
+    Changes,
+    Citations,
+    Notes,
+}
+
+impl Tab {
+    const ALL: [Tab; 4] = [Tab::Comments, Tab::Changes, Tab::Citations, Tab::Notes];
+
+    fn name(self) -> &'static str {
+        match self {
+            Tab::Comments => "Comments",
+            Tab::Changes => "Changes",
+            Tab::Citations => "Citations",
+            Tab::Notes => "Notes",
+        }
+    }
+
+    fn takes(self, doc: &Document, a: &Anchor) -> bool {
+        match (self, a.kind) {
+            (Tab::Comments, AnchorKind::Comment) => {
+                doc.comments.get(a.id).is_some_and(|c| c.parent.is_none())
+            }
+            (Tab::Changes, AnchorKind::Insert | AnchorKind::Delete) => true,
+            (Tab::Citations, AnchorKind::Citation) => {
+                doc.citations.get(a.id).is_some_and(|c| !c.bibliography)
+            }
+            (Tab::Notes, AnchorKind::Note) => true,
+            _ => false,
+        }
+    }
+}
+
+/// The review sidebar's state.
+#[derive(Debug, Clone)]
+pub struct Sidebar {
+    pub tab: Tab,
+    /// The selected entry while focused (it follows the cursor otherwise).
+    pub selected: usize,
+    pub focused: bool,
+    /// `Ctrl-w` typed in the sidebar, waiting for its window key.
+    pub ctrl_w: bool,
+    pub state: ListState,
+}
+
+/// One sidebar entry.
+pub struct Entry {
+    pub anchor: Anchor,
+    pub lines: Vec<Line<'static>>,
+}
+
+/// The `K` popup.
+#[derive(Debug, Clone)]
+pub struct Popup {
+    pub title: String,
+    pub lines: Vec<Line<'static>>,
+    pub scroll: u16,
+}
+
+/// Entries of `tab`, in document order, laid out for `width` columns.
+pub fn entries(doc: &Document, l: &DocLayout, tab: Tab, width: usize) -> Vec<Entry> {
+    l.anchors
+        .iter()
+        .filter(|a| tab.takes(doc, a))
+        .map(|a| Entry {
+            anchor: *a,
+            lines: entry_lines(doc, l, a, width),
+        })
+        .collect()
+}
+
+pub fn count(doc: &Document, l: &DocLayout, tab: Tab) -> usize {
+    l.anchors.iter().filter(|a| tab.takes(doc, a)).count()
+}
+
+/// The entry at or before `t`: the one the cursor is in or has passed.
+pub fn current(anchors: impl Iterator<Item = Anchor>, t: TextPos) -> usize {
+    let mut cur = 0;
+    for (i, a) in anchors.enumerate() {
+        if a.start <= t {
+            cur = i;
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
+fn dim() -> Style {
+    Style::default().fg(Color::DarkGray)
+}
+
+fn entry_lines(doc: &Document, l: &DocLayout, a: &Anchor, width: usize) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    match a.kind {
+        AnchorKind::Comment => {
+            let c = &doc.comments[a.id];
+            let mut head = Style::default().add_modifier(Modifier::BOLD);
+            let mut body = Style::default();
+            let mark = if c.done {
+                head = head.fg(Color::DarkGray);
+                body = dim();
+                "✓"
+            } else {
+                "•"
+            };
+            out.push(Line::styled(
+                truncate(
+                    &format!("{mark} {} · {}", c.author, short_date(&c.date)),
+                    width,
+                ),
+                head,
+            ));
+            for s in wrap_text(&c.text, width.saturating_sub(2), 3) {
+                out.push(Line::styled(format!("  {s}"), body));
+            }
+            for r in doc.comments.iter().filter(|r| r.parent == Some(a.id)) {
+                let text = format!("{}: {}", r.author, r.text);
+                for (n, s) in wrap_text(&text, width.saturating_sub(4), 2)
+                    .into_iter()
+                    .enumerate()
+                {
+                    let lead = if n == 0 { "  ↳ " } else { "    " };
+                    out.push(Line::styled(format!("{lead}{s}"), body));
+                }
+            }
+        }
+        AnchorKind::Insert | AnchorKind::Delete => {
+            let rev = &l.changes[a.id];
+            let (sign, color) = match rev.kind {
+                RevisionKind::Insert => ("+ ", Color::Green),
+                RevisionKind::Delete => ("− ", Color::Red),
+            };
+            let mut text = anchor_text(l, a);
+            if text.trim().is_empty() {
+                text = "(space or line break)".into();
+            }
+            out.push(Line::from(vec![
+                Span::styled(sign, Style::default().fg(color)),
+                Span::styled(
+                    truncate(&text, width.saturating_sub(2)),
+                    Style::default().fg(color),
+                ),
+            ]));
+            out.push(Line::styled(
+                truncate(&format!("  {}", who(rev)), width),
+                dim(),
+            ));
+        }
+        AnchorKind::Citation => {
+            let c = &doc.citations[a.id];
+            let shown = if c.text.trim().is_empty() {
+                anchor_text(l, a)
+            } else {
+                c.text.clone()
+            };
+            out.push(Line::styled(
+                truncate(&shown, width),
+                Style::default().fg(Color::Cyan),
+            ));
+            if let Some(item) = c.items.first() {
+                let more = match c.items.len() {
+                    1 => String::new(),
+                    n => format!(" (+{} more)", n - 1),
+                };
+                let title = item.title.clone().unwrap_or_default();
+                out.push(Line::styled(
+                    truncate(&format!("  {title}{more}"), width),
+                    dim(),
+                ));
+            }
+        }
+        AnchorKind::Note => {
+            let n = &doc.notes[a.id];
+            let text = format!("{} {}", superscript(n.number), n.text);
+            for s in wrap_text(&text, width, 2) {
+                out.push(Line::raw(s));
+            }
+        }
+        AnchorKind::Link => {
+            out.push(Line::raw(truncate(&l.links[a.id], width)));
+        }
+    }
+    out.push(Line::raw(""));
+    out
+}
+
+/// The text an anchor covers, on one line (the first block only when it
+/// spans several).
+fn anchor_text(l: &DocLayout, a: &Anchor) -> String {
+    let Some(block) = l.blocks.get(a.start.block) else {
+        return String::new();
+    };
+    let end = if a.end.block == a.start.block {
+        (a.end.ch + 1).min(block.len)
+    } else {
+        block.len
+    };
+    let start = a.start.ch.min(end);
+    let mut s: String = block.chars[start..end]
+        .iter()
+        .map(|&c| if c == '\n' || c == '\t' { ' ' } else { c })
+        .collect();
+    if a.end.block != a.start.block {
+        s.push_str(" …");
+    }
+    s
+}
+
+fn who(rev: &Revision) -> String {
+    let date = short_date(&rev.date);
+    match (rev.author.is_empty(), date.is_empty()) {
+        (false, false) => format!("{} · {date}", rev.author),
+        (false, true) => rev.author.clone(),
+        (true, _) => date,
+    }
+}
+
+/// "2023-01-25T10:31:00Z" → "25 Jan 2023"; other text is kept.
+pub fn short_date(date: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let d = date.get(..10).unwrap_or(date);
+    let mut parts = d.split('-');
+    let parsed = (|| {
+        let y: u32 = parts.next()?.parse().ok()?;
+        let m: usize = parts.next()?.parse().ok()?;
+        let day: u32 = parts.next()?.parse().ok()?;
+        let month = MONTHS.get(m.checked_sub(1)?)?;
+        Some(format!("{day} {month} {y}"))
+    })();
+    parsed.unwrap_or_else(|| date.to_string())
+}
+
+pub fn superscript(n: usize) -> String {
+    const DIGITS: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    n.to_string()
+        .chars()
+        .map(|c| DIGITS[c.to_digit(10).unwrap_or(0) as usize])
+        .collect()
+}
+
+/// Cut `s` to `width` columns, ending in `…` when cut.
+pub fn truncate(s: &str, width: usize) -> String {
+    if s.width() <= width {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut w = 0;
+    for c in s.chars() {
+        let cw = c.width().unwrap_or(0);
+        if w + cw + 1 > width {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    out.push('…');
+    out
+}
+
+/// Word-wrap `s` (newlines become spaces) to `width`, at most `max` lines;
+/// the last line ends in `…` when text is left over.
+pub fn wrap_text(s: &str, width: usize, max: usize) -> Vec<String> {
+    let width = width.max(4);
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in s.split_whitespace() {
+        if !cur.is_empty() && cur.width() + 1 + word.width() > width {
+            lines.push(truncate(&std::mem::take(&mut cur), width));
+            if lines.len() == max {
+                let last = lines.pop().unwrap_or_default();
+                lines.push(truncate(&format!("{last}…"), width));
+                return lines;
+            }
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    if !cur.is_empty() {
+        lines.push(truncate(&cur, width));
+    }
+    lines
+}
+
+/// "Doe, J., Roe, R. & Poe, P. (2019). Title. Journal, 12(2), 143–147. https://doi.org/…"
+pub fn reference(item: &CitedItem) -> String {
+    let mut s = String::new();
+    let n = item.authors.len();
+    let authors = match n {
+        0 => String::new(),
+        1 => item.authors[0].clone(),
+        2..=6 => format!(
+            "{} & {}",
+            item.authors[..n - 1].join("; "),
+            item.authors[n - 1]
+        ),
+        _ => format!("{} et al.", item.authors[..6].join("; ")),
+    };
+    s.push_str(&authors);
+    if let Some(y) = &item.year {
+        s.push_str(&format!(" ({y})"));
+    }
+    if !s.is_empty() {
+        s.push_str(if s.ends_with('.') { " " } else { ". " });
+    }
+    if let Some(t) = &item.title {
+        s.push_str(t.trim_end_matches('.'));
+        s.push_str(". ");
+    }
+    if let Some(c) = &item.container {
+        s.push_str(c);
+        if let Some(v) = &item.volume {
+            s.push_str(&format!(", {v}"));
+        }
+        if let Some(i) = &item.issue {
+            s.push_str(&format!("({i})"));
+        }
+        if let Some(p) = &item.pages {
+            s.push_str(&format!(", {p}"));
+        }
+        s.push_str(". ");
+    }
+    if let Some(d) = &item.doi {
+        s.push_str(&doi_url(d));
+    } else if let Some(u) = &item.url {
+        s.push_str(u);
+    }
+    s.trim().to_string()
+}
+
+/// A DOI as a URL (left alone when it already is one).
+pub fn doi_url(doi: &str) -> String {
+    let d = doi.trim();
+    if d.starts_with("http://") || d.starts_with("https://") {
+        d.to_string()
+    } else {
+        format!("https://doi.org/{}", d.trim_start_matches("doi:"))
+    }
+}
+
+/// Where `gx` goes for these anchors: a link's URL, or the first cited work
+/// with a DOI or URL.
+pub fn open_target(doc: &Document, l: &DocLayout, anchors: &[Anchor]) -> Option<String> {
+    for a in anchors {
+        match a.kind {
+            AnchorKind::Link => return l.links.get(a.id).cloned(),
+            AnchorKind::Citation => {
+                let c: &Citation = doc.citations.get(a.id)?;
+                let target = c
+                    .items
+                    .iter()
+                    .find_map(|i| i.doi.as_deref().map(doi_url).or_else(|| i.url.clone()));
+                if target.is_some() {
+                    return target;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The popup for anchors under the cursor, innermost first.
+pub fn popup(doc: &Document, l: &DocLayout, anchors: &[Anchor]) -> Option<Popup> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut kinds: Vec<&str> = Vec::new();
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let mut seen_threads = Vec::new();
+    for a in anchors {
+        if !lines.is_empty() {
+            lines.push(Line::raw(""));
+        }
+        match a.kind {
+            AnchorKind::Comment => {
+                let mut root = a.id;
+                while let Some(p) = doc.comments.get(root).and_then(|c| c.parent) {
+                    root = p;
+                }
+                if seen_threads.contains(&root) {
+                    continue;
+                }
+                seen_threads.push(root);
+                kinds.push("Comment");
+                let thread = std::iter::once(root).chain(
+                    (0..doc.comments.len()).filter(|&i| doc.comments[i].parent == Some(root)),
+                );
+                for (n, i) in thread.enumerate() {
+                    let c = &doc.comments[i];
+                    let lead = if n == 0 { "" } else { "↳ " };
+                    let done = if c.done { "  ✓ resolved" } else { "" };
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("{lead}{}", c.author), bold),
+                        Span::styled(format!(" · {}{done}", short_date(&c.date)), dim()),
+                    ]));
+                    for p in c.text.lines() {
+                        lines.push(Line::raw(format!("{}{p}", if n == 0 { "" } else { "  " })));
+                    }
+                }
+            }
+            AnchorKind::Insert | AnchorKind::Delete => {
+                let rev = &l.changes[a.id];
+                let (what, color) = match rev.kind {
+                    RevisionKind::Insert => ("Inserted", Color::Green),
+                    RevisionKind::Delete => ("Deleted", Color::Red),
+                };
+                kinds.push("Change");
+                lines.push(Line::from(vec![
+                    Span::styled(what, bold.fg(color)),
+                    Span::styled(format!(" by {}", who(rev)), dim()),
+                ]));
+                lines.push(Line::styled(anchor_text(l, a), Style::default().fg(color)));
+            }
+            AnchorKind::Citation => {
+                let c = &doc.citations[a.id];
+                kinds.push("Citation");
+                if c.bibliography {
+                    lines.push(Line::styled("Bibliography", bold));
+                    continue;
+                }
+                let shown = if c.text.trim().is_empty() {
+                    anchor_text(l, a)
+                } else {
+                    c.text.clone()
+                };
+                lines.push(Line::styled(shown, bold.fg(Color::Cyan)));
+                if c.items.is_empty() {
+                    lines.push(Line::styled("No details stored with this citation", dim()));
+                }
+                for item in &c.items {
+                    lines.push(Line::raw(format!("• {}", reference(item))));
+                }
+            }
+            AnchorKind::Note => {
+                let n = &doc.notes[a.id];
+                let kind = match n.kind {
+                    NoteKind::Footnote => "Footnote",
+                    NoteKind::Endnote => "Endnote",
+                };
+                kinds.push(kind);
+                lines.push(Line::styled(format!("{kind} {}", n.number), bold));
+                for p in n.text.lines() {
+                    lines.push(Line::raw(p.to_string()));
+                }
+            }
+            AnchorKind::Link => {
+                kinds.push("Link");
+                lines.push(Line::styled("Link", bold));
+                lines.push(Line::styled(
+                    l.links[a.id].clone(),
+                    Style::default().fg(Color::Blue),
+                ));
+            }
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    kinds.dedup();
+    Some(Popup {
+        title: format!(" {} ", kinds.join(" · ")),
+        lines,
+        scroll: 0,
+    })
+}
+
+/// Start the system opener on `target` (`DOXX_OPENER` overrides it).
+pub fn open_external(target: &str) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let mut cmd = if let Ok(opener) = std::env::var("DOXX_OPENER") {
+        let mut c = Command::new(opener);
+        c.arg(target);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.arg(target);
+        c
+    } else if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", "", target]);
+        c
+    } else {
+        let mut c = Command::new("xdg-open");
+        c.arg(target);
+        c
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not open {target}: {e}"))
+}
+
+impl App {
+    /// A command the reader passed on.
+    pub(super) fn app_command(&mut self, cmd: Command) {
+        match cmd {
+            Command::CycleReview => {
+                let next = match self.review {
+                    ViewMode::Markup => ViewMode::Final,
+                    ViewMode::Final => ViewMode::Original,
+                    ViewMode::Original => ViewMode::Markup,
+                };
+                self.set_review(next);
+                self.message = Some(format!("Review: {}", mode_name(next)));
+            }
+            Command::ToggleSidebar => self.toggle_sidebar(),
+            Command::Popup => {
+                let t = self.layout.text_pos(self.reader.cursor);
+                let anchors = review::at(&self.layout, t);
+                match popup(&self.document, &self.layout, &anchors) {
+                    Some(p) => self.popup = Some(p),
+                    None => self.message = Some("Nothing to show here".into()),
+                }
+            }
+            Command::OpenLink => {
+                let t = self.layout.text_pos(self.reader.cursor);
+                let anchors = review::at(&self.layout, t);
+                match open_target(&self.document, &self.layout, &anchors) {
+                    Some(url) if url.starts_with('#') => {
+                        self.message = Some(format!("Link inside the document: {url}"))
+                    }
+                    Some(url) => match open_external(&url) {
+                        Ok(()) => self.message = Some(format!("Opening {url}")),
+                        Err(e) => self.error(e),
+                    },
+                    None => self.message = Some("No link here".into()),
+                }
+            }
+            Command::Window(w) => self.window(w),
+            _ => {}
+        }
+    }
+
+    /// Read the document as `mode`. Element and block indices do not change
+    /// between modes, so the cursor, marks and folds stay put.
+    pub(super) fn set_review(&mut self, mode: ViewMode) {
+        if mode == self.review {
+            return;
+        }
+        self.review = mode;
+        self.document = derive(&self.source, mode);
+        self.relayout_needed = true;
+    }
+
+    fn toggle_sidebar(&mut self) {
+        if self.sidebar.take().is_some() {
+            return;
+        }
+        let tab = Tab::ALL
+            .into_iter()
+            .find(|&t| count(&self.document, &self.layout, t) > 0);
+        match tab {
+            Some(tab) => {
+                self.sidebar = Some(Sidebar {
+                    tab,
+                    selected: 0,
+                    focused: false,
+                    ctrl_w: false,
+                    state: ListState::default(),
+                })
+            }
+            None => {
+                self.message = Some("No comments, changes, citations or notes".into());
+            }
+        }
+    }
+
+    fn window(&mut self, w: WindowCmd) {
+        let Some(s) = &mut self.sidebar else {
+            if w != WindowCmd::Left {
+                self.message = Some("No sidebar (R opens it)".into());
+            }
+            return;
+        };
+        let focus = match w {
+            WindowCmd::Next | WindowCmd::Previous => !s.focused,
+            WindowCmd::Left => false,
+            WindowCmd::Right => true,
+        };
+        if focus && !s.focused {
+            s.selected = s.state.selected().unwrap_or(0);
+        }
+        s.focused = focus;
+    }
+
+    /// A key for the popup; it always takes the key.
+    pub(super) fn popup_key(&mut self, key: KeyEvent) {
+        let Some(p) = &mut self.popup else { return };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => p.scroll = p.scroll.saturating_add(1),
+            KeyCode::Char('k') | KeyCode::Up => p.scroll = p.scroll.saturating_sub(1),
+            KeyCode::Char('d') if ctrl => p.scroll = p.scroll.saturating_add(10),
+            KeyCode::Char('u') if ctrl => p.scroll = p.scroll.saturating_sub(10),
+            KeyCode::Char('g') => p.scroll = 0,
+            _ => self.popup = None,
+        }
+    }
+
+    /// A key while the sidebar has focus.
+    pub(super) fn sidebar_key(&mut self, key: KeyEvent) -> bool {
+        let width = self.sidebar_inner_width();
+        let Some(s) = &mut self.sidebar else {
+            return false;
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if std::mem::take(&mut s.ctrl_w) {
+            if let KeyCode::Char('w' | 'h' | 'p') = key.code {
+                s.focused = false;
+            }
+            return false;
+        }
+        let list = entries(&self.document, &self.layout, s.tab, width);
+        let last = list.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Char('w') if ctrl => s.ctrl_w = true,
+            KeyCode::Char('j') | KeyCode::Down => s.selected = (s.selected + 1).min(last),
+            KeyCode::Char('k') | KeyCode::Up => s.selected = s.selected.saturating_sub(1),
+            KeyCode::Char('d') if ctrl => s.selected = (s.selected + 10).min(last),
+            KeyCode::Char('u') if ctrl => s.selected = s.selected.saturating_sub(10),
+            KeyCode::Char('g') | KeyCode::Home => s.selected = 0,
+            KeyCode::Char('G') | KeyCode::End => s.selected = last,
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => {
+                self.switch_tab(true);
+            }
+            KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => {
+                self.switch_tab(false);
+            }
+            KeyCode::Enter | KeyCode::Char('o') | KeyCode::Char(' ') => {
+                if let Some(e) = list.get(s.selected) {
+                    let at = e.anchor.start;
+                    self.reader.goto_text(&self.layout, at, true);
+                }
+            }
+            KeyCode::Char('K') => {
+                if let Some(e) = list.get(s.selected) {
+                    self.popup = popup(&self.document, &self.layout, &[e.anchor]);
+                }
+            }
+            KeyCode::Esc => s.focused = false,
+            KeyCode::Char('q') | KeyCode::Char('R') => self.sidebar = None,
+            KeyCode::Char(':') => {
+                s.focused = false;
+                self.cmdline = Some(super::CmdLine::default());
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// A click at screen cell (`x`, `y`): over a sidebar entry, move the
+    /// text cursor to it. True when the click was on the sidebar.
+    pub(super) fn sidebar_click(&mut self, x: u16, y: u16) -> bool {
+        let area = self.sidebar_area;
+        if self.sidebar.is_none() || !area.contains(ratatui::layout::Position { x, y }) {
+            return false;
+        }
+        let width = self.sidebar_inner_width();
+        let Some(s) = &mut self.sidebar else {
+            return false;
+        };
+        // Below the border and the tab row.
+        let Some(mut row) = y.checked_sub(area.y + 2).map(usize::from) else {
+            return true;
+        };
+        let list = entries(&self.document, &self.layout, s.tab, width);
+        for (i, e) in list.iter().enumerate().skip(s.state.offset()) {
+            if row < e.lines.len() {
+                s.selected = i;
+                let at = e.anchor.start;
+                self.reader.goto_text(&self.layout, at, true);
+                return true;
+            }
+            row -= e.lines.len();
+        }
+        true
+    }
+
+    fn switch_tab(&mut self, forward: bool) {
+        let t = self.layout.text_pos(self.reader.cursor);
+        let Some(s) = &mut self.sidebar else { return };
+        let i = Tab::ALL.iter().position(|&x| x == s.tab).unwrap_or(0);
+        for step in 1..=Tab::ALL.len() {
+            let j = if forward {
+                (i + step) % Tab::ALL.len()
+            } else {
+                (i + Tab::ALL.len() - step) % Tab::ALL.len()
+            };
+            let tab = Tab::ALL[j];
+            if count(&self.document, &self.layout, tab) > 0 {
+                s.tab = tab;
+                let anchors = self
+                    .layout
+                    .anchors
+                    .iter()
+                    .filter(|a| tab.takes(&self.document, a))
+                    .copied();
+                s.selected = current(anchors, t);
+                s.state = ListState::default();
+                return;
+            }
+        }
+    }
+
+    /// Columns inside the sidebar's border.
+    fn sidebar_inner_width(&self) -> usize {
+        self.sidebar_area.width.saturating_sub(2).max(1) as usize
+    }
+
+    pub(super) fn draw_sidebar(&mut self, f: &mut Frame, area: Rect) {
+        self.sidebar_area = area;
+        let width = self.sidebar_inner_width();
+        let t = self.layout.text_pos(self.reader.cursor);
+        let doc = &self.document;
+        let l = &self.layout;
+        let Some(s) = &mut self.sidebar else { return };
+        let list = entries(doc, l, s.tab, width);
+        let selected = if s.focused {
+            s.selected.min(list.len().saturating_sub(1))
+        } else {
+            current(list.iter().map(|e| e.anchor), t)
+        };
+        s.selected = selected;
+
+        let border = if s.focused {
+            Style::default().fg(Color::Cyan)
+        } else {
+            dim()
+        };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(border)
+            .title(" Review ");
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        if inner.height < 2 {
+            return;
+        }
+
+        let counts: Vec<(Tab, usize)> = Tab::ALL.iter().map(|&t| (t, count(doc, l, t))).collect();
+        let full: Vec<String> = counts
+            .iter()
+            .map(|(t, n)| format!("{} {n}", t.name()))
+            .collect();
+        let fits = |v: &[String]| v.iter().map(|s| s.width() + 3).sum::<usize>() <= width + 3;
+        let titles: Vec<String> = if fits(&full) {
+            full
+        } else {
+            let short: Vec<String> = counts
+                .iter()
+                .map(|(t, n)| format!("{} {n}", &t.name()[..3]))
+                .collect();
+            if fits(&short) {
+                short
+            } else {
+                counts
+                    .iter()
+                    .map(|(t, _)| t.name()[..1].to_string())
+                    .collect()
+            }
+        };
+        let index = Tab::ALL.iter().position(|&x| x == s.tab).unwrap_or(0);
+        let tabs = Tabs::new(titles)
+            .select(index)
+            .style(dim())
+            .highlight_style(Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED))
+            .divider("·")
+            .padding("", "");
+        f.render_widget(tabs, Rect { height: 1, ..inner });
+
+        let rows = Rect {
+            y: inner.y + 1,
+            height: inner.height - 1,
+            ..inner
+        };
+        if list.is_empty() {
+            f.render_widget(Paragraph::new(Line::styled("Nothing here", dim())), rows);
+            return;
+        }
+        let items: Vec<ListItem> = list.into_iter().map(|e| ListItem::new(e.lines)).collect();
+        let highlight = if s.focused {
+            Style::default().bg(Color::Rgb(40, 50, 70))
+        } else {
+            Style::default().bg(Color::Rgb(35, 35, 35))
+        };
+        let widget = List::new(items)
+            .highlight_style(highlight)
+            .highlight_symbol("▸")
+            .highlight_spacing(ratatui::widgets::HighlightSpacing::Always);
+        s.state.select(Some(selected));
+        f.render_stateful_widget(widget, rows, &mut s.state);
+    }
+
+    pub(super) fn draw_popup(&self, f: &mut Frame, area: Rect) {
+        let Some(p) = &self.popup else { return };
+        let width = area.width.saturating_sub(4).clamp(20, 84);
+        let inner_w = width.saturating_sub(2).max(1) as usize;
+        let needed: usize = p
+            .lines
+            .iter()
+            .map(|l| l.width().max(1).div_ceil(inner_w))
+            .sum::<usize>()
+            + 2;
+        let height = (needed as u16).min(area.height.saturating_sub(2)).max(3);
+        let cursor_row = self.reader.cursor.line.saturating_sub(self.reader.top) as u16;
+        let x = area.x + (area.width.saturating_sub(width)) / 2;
+        let below = area.y + cursor_row + 2;
+        let y = if below + height <= area.bottom() {
+            below
+        } else {
+            area.y + (area.height.saturating_sub(height)) / 2
+        };
+        let rect = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        super::draw::clear(f, rect);
+        let widget = Paragraph::new(p.lines.clone())
+            .wrap(Wrap { trim: false })
+            .scroll((p.scroll, 0))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::Cyan))
+                    .title(p.title.clone()),
+            );
+        f.render_widget(widget, rect);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_read_as_day_month_year() {
+        assert_eq!(short_date("2023-01-25T10:31:00Z"), "25 Jan 2023");
+        assert_eq!(short_date("2026-12-01"), "1 Dec 2026");
+        assert_eq!(short_date("yesterday"), "yesterday");
+        assert_eq!(short_date(""), "");
+    }
+
+    #[test]
+    fn sidebar_leaves_room_for_text() {
+        assert_eq!(sidebar_width(200), 42);
+        assert_eq!(sidebar_width(100), 33);
+        assert_eq!(sidebar_width(70), 24);
+        assert_eq!(sidebar_width(60), 0);
+    }
+
+    #[test]
+    fn wrapping_caps_lines_with_an_ellipsis() {
+        let w = wrap_text("one two three four five six seven", 10, 2);
+        assert_eq!(w.len(), 2);
+        assert!(w[1].ends_with('…'), "{w:?}");
+        assert_eq!(wrap_text("short text", 20, 3), vec!["short text"]);
+        assert!(wrap_text("", 10, 2).is_empty());
+    }
+
+    #[test]
+    fn references_read_like_a_bibliography() {
+        let item = CitedItem {
+            authors: vec!["Bono, R. K.".into(), "Tarduno, J. A.".into()],
+            title: Some("Young inner core".into()),
+            year: Some("2019".into()),
+            container: Some("Nature Geoscience".into()),
+            volume: Some("12".into()),
+            issue: Some("2".into()),
+            pages: Some("143-147".into()),
+            doi: Some("10.1038/s41561-018-0288-0".into()),
+            ..CitedItem::default()
+        };
+        assert_eq!(
+            reference(&item),
+            "Bono, R. K. & Tarduno, J. A. (2019). Young inner core. Nature Geoscience, 12(2), \
+             143-147. https://doi.org/10.1038/s41561-018-0288-0"
+        );
+        let many = CitedItem {
+            authors: (1..=7).map(|i| format!("A{i}")).collect(),
+            title: Some("T".into()),
+            ..CitedItem::default()
+        };
+        assert_eq!(reference(&many), "A1; A2; A3; A4; A5; A6 et al. T.");
+        assert_eq!(doi_url("https://doi.org/10.1/x"), "https://doi.org/10.1/x");
+        assert_eq!(doi_url("doi:10.1/x"), "https://doi.org/10.1/x");
+    }
+
+    #[test]
+    fn superscripts() {
+        assert_eq!(superscript(12), "¹²");
+        assert_eq!(superscript(0), "⁰");
+    }
+
+    #[test]
+    fn current_entry_is_the_last_one_started() {
+        let a = |ch| Anchor {
+            kind: AnchorKind::Note,
+            id: 0,
+            start: TextPos { block: 0, ch },
+            end: TextPos { block: 0, ch },
+        };
+        let v = [a(2), a(5), a(9)];
+        let t = |ch| TextPos { block: 0, ch };
+        assert_eq!(current(v.iter().copied(), t(0)), 0);
+        assert_eq!(current(v.iter().copied(), t(5)), 1);
+        assert_eq!(current(v.iter().copied(), t(7)), 1);
+        assert_eq!(current(v.iter().copied(), t(20)), 2);
+    }
+}

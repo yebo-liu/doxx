@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::labels::{self, LabelSession};
 use super::marks::{JumpList, Marks};
 use super::search::{Prompt, SearchState};
-use super::{fold, select, text};
+use super::{fold, review, select, text};
 use crate::layout::{search, DocLayout, Pos, Query, TextPos};
 use crate::vim::line_edit::{Edit, LineEdit};
 use crate::vim::{Command, FindKind, Motion, Scroll, TextObject, VisualKind, YankTarget};
@@ -33,6 +33,8 @@ pub enum Outcome {
     },
     /// Open the `:` command line.
     CommandLine,
+    /// A command for the app: review mode, sidebar, popup, links, windows.
+    App(Command),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +307,11 @@ impl ReaderState {
             Command::ToggleOutline => return Outcome::OpenOutline,
             Command::CopyDocument => return Outcome::CopyDocument,
             Command::CommandLine => return Outcome::CommandLine,
+            Command::CycleReview
+            | Command::ToggleSidebar
+            | Command::Popup
+            | Command::OpenLink
+            | Command::Window(_) => return Outcome::App(cmd),
             Command::Label { structural } if !l.is_empty() => {
                 return self.start_labels(l, structural)
             }
@@ -427,11 +434,27 @@ impl ReaderState {
             | Command::ToggleHelp
             | Command::ToggleOutline
             | Command::CopyDocument
-            | Command::CommandLine => Outcome::None,
+            | Command::CommandLine
+            | Command::CycleReview
+            | Command::ToggleSidebar
+            | Command::Popup
+            | Command::OpenLink
+            | Command::Window(_) => Outcome::None,
         }
     }
 
     fn do_move(&mut self, l: &DocLayout, motion: Motion, count: Option<usize>) -> Outcome {
+        if let Motion::Review { kind, forward } = motion {
+            let here = l.text_pos(self.cursor);
+            let n = count.unwrap_or(1);
+            return match review::next(l, here, kind, forward, n) {
+                Some(t) => {
+                    self.goto_text(l, t, true);
+                    Outcome::None
+                }
+                None => Outcome::Message(format!("No more {}", review::plural(kind))),
+            };
+        }
         let from = self.cursor;
         let Some(target) = self.motion_target(l, motion, count) else {
             return Outcome::None;
@@ -460,6 +483,10 @@ impl ReaderState {
         let from = self.cursor;
         let last = l.last_line();
         let pos = match motion {
+            Motion::Review { kind, forward } => {
+                let t = review::next(l, l.text_pos(from), kind, forward, n)?;
+                l.screen_pos(t)
+            }
             Motion::Left | Motion::Right => {
                 let cells = &l.lines[from.line].cells;
                 let i = l.cell_index(from)?;

@@ -7,8 +7,6 @@ use super::models::{
 use super::parsing::runs::superscript;
 
 /// Which side of the tracked changes to read.
-// The binary reads only `Final` until the review view switches modes.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ViewMode {
     /// Insertions and deletions, both kept.
@@ -74,6 +72,33 @@ pub fn view(doc: &Document, mode: ViewMode) -> Document {
         notes: doc.notes.clone(),
         citations: doc.citations.clone(),
     }
+}
+
+/// Like [`view`], but every element and list item stays, emptied when it
+/// has nothing left, so element and block indices are the same in every
+/// mode (the viewer keeps its cursor, marks and folds across a switch). The
+/// layout draws nothing for an empty paragraph or list item.
+pub fn view_in_place(doc: &Document, mode: ViewMode) -> Document {
+    let dropped = match mode {
+        ViewMode::Markup => return doc.clone(),
+        ViewMode::Final => RevisionKind::Delete,
+        ViewMode::Original => RevisionKind::Insert,
+    };
+    let mut out = doc.clone();
+    for element in &mut out.elements {
+        match element {
+            DocumentElement::Paragraph { runs } => {
+                *runs = keep_runs(runs, dropped).unwrap_or_default();
+            }
+            DocumentElement::List { items, .. } => {
+                for item in items {
+                    item.runs = keep_runs(&item.runs, dropped).unwrap_or_default();
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The runs not changed by a `dropped` revision; `None` when the runs had
@@ -292,6 +317,24 @@ mod tests {
         };
         assert!(runs[1].is_deleted());
         assert_eq!(runs[1].meta.change.as_ref().unwrap().author, "Ann");
+    }
+
+    #[test]
+    fn in_place_views_keep_every_element() {
+        let d = tracked();
+        for mode in [ViewMode::Final, ViewMode::Original, ViewMode::Markup] {
+            let v = view_in_place(&d, mode);
+            assert_eq!(v.elements.len(), d.elements.len(), "{mode:?}");
+        }
+        let f = view_in_place(&d, ViewMode::Final);
+        let dropped = view(&d, ViewMode::Final);
+        // An emptied list item leaves an empty piece in the joined item texts.
+        let nonempty: Vec<String> = texts(&f)
+            .into_iter()
+            .map(|t| t.trim_start_matches('|').to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        assert_eq!(nonempty, texts(&dropped));
     }
 
     #[test]
