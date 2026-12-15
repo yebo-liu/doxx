@@ -1,0 +1,366 @@
+//! The `:` command line: editing, completion and running ex commands,
+//! including `:set` options and `:write`.
+
+use std::path::{Path, PathBuf};
+
+use crossterm::event::{KeyCode, KeyEvent};
+
+use super::App;
+use crate::ansi::{export_to_ansi_with_options, AnsiOptions};
+use crate::export::{format_as_csv, format_as_markdown, format_as_text};
+use crate::reader::Outcome;
+use crate::vim::ex::{self, Ex, LineSpec, OptKind, SetArg, OPTIONS};
+use crate::vim::line_edit::{Edit, LineEdit};
+use crate::vim::{Command, Fold, Motion, YankTarget};
+use crate::widgets::Panel;
+use crate::ColorDepth;
+
+const MAX_HISTORY: usize = 50;
+
+/// The command line being typed.
+#[derive(Debug, Default)]
+pub struct CmdLine {
+    pub edit: LineEdit,
+    /// Tab completions and the one shown.
+    completion: Option<(Vec<String>, usize)>,
+}
+
+impl App {
+    /// A key while the command line is open; true means quit.
+    pub(super) fn cmdline_key(&mut self, key: KeyEvent) -> bool {
+        let Some(mut c) = self.cmdline.take() else {
+            return false;
+        };
+        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+            let back = key.code == KeyCode::BackTab;
+            let next = match c.completion.take() {
+                Some((cands, i)) => {
+                    let n = cands.len();
+                    let i = if back { (i + n - 1) % n } else { (i + 1) % n };
+                    Some((cands, i))
+                }
+                None => {
+                    let cands = ex::complete(&c.edit.text);
+                    let last = cands.len().saturating_sub(1);
+                    (!cands.is_empty()).then_some((cands, if back { last } else { 0 }))
+                }
+            };
+            if let Some((cands, i)) = next {
+                c.edit.text = cands[i].clone();
+                c.completion = Some((cands, i));
+            }
+            self.cmdline = Some(c);
+            return false;
+        }
+        c.completion = None;
+        match c.edit.key(key, &self.cmd_history) {
+            Edit::Accept => {
+                let line = c.edit.text.trim().to_string();
+                if !line.is_empty() {
+                    self.cmd_history.retain(|h| *h != line);
+                    self.cmd_history.push(line.clone());
+                    if self.cmd_history.len() > MAX_HISTORY {
+                        self.cmd_history.remove(0);
+                    }
+                }
+                self.run_ex(&line)
+            }
+            Edit::Cancel => false,
+            Edit::Changed | Edit::Unchanged => {
+                self.cmdline = Some(c);
+                false
+            }
+        }
+    }
+
+    /// Run one command line; true means quit.
+    pub(super) fn run_ex(&mut self, line: &str) -> bool {
+        let ex = match ex::parse(line) {
+            Ok(ex) => ex,
+            Err(e) => {
+                if !e.is_empty() {
+                    self.error(e);
+                }
+                return false;
+            }
+        };
+        let outcome = match ex {
+            Ex::Quit => return true,
+            Ex::Line(spec) => {
+                let count = match spec {
+                    LineSpec::Number(n) => Some(n.max(1)),
+                    LineSpec::Last => None,
+                };
+                let motion = Motion::FileEnd;
+                self.reader
+                    .apply(&self.layout, Command::Move { motion, count })
+            }
+            Ex::NoHighlight => {
+                self.reader.highlight = false;
+                Outcome::None
+            }
+            Ex::Set(args) => {
+                self.set_options(args);
+                Outcome::None
+            }
+            Ex::Marks => {
+                self.panel = Some(self.marks_panel());
+                Outcome::None
+            }
+            Ex::DelMarks(marks) => {
+                for m in marks {
+                    self.reader.marks.map.remove(&m);
+                }
+                Outcome::None
+            }
+            Ex::DelAllMarks => {
+                self.reader.marks.map.clear();
+                Outcome::None
+            }
+            Ex::FoldClose { all } => {
+                let f = if all {
+                    Fold::CloseRecursive
+                } else {
+                    Fold::Close
+                };
+                self.reader.apply(&self.layout, Command::Fold(f))
+            }
+            Ex::FoldOpen { all } => {
+                let f = if all { Fold::OpenRecursive } else { Fold::Open };
+                self.reader.apply(&self.layout, Command::Fold(f))
+            }
+            Ex::Write { path, force } => {
+                self.write(&path, force);
+                Outcome::None
+            }
+            Ex::YankAll => Outcome::CopyDocument,
+            Ex::YankLine => {
+                let target = YankTarget::Line;
+                self.reader.apply(
+                    &self.layout,
+                    Command::Yank {
+                        target,
+                        count: None,
+                    },
+                )
+            }
+            Ex::Outline => Outcome::OpenOutline,
+            Ex::Help => Outcome::ToggleHelp,
+        };
+        self.handle_outcome(outcome)
+    }
+
+    pub(super) fn error(&mut self, e: String) {
+        self.message = Some(e);
+        self.message_is_error = true;
+    }
+
+    fn set_options(&mut self, args: Vec<SetArg>) {
+        if args.is_empty() || args.contains(&SetArg::All) {
+            self.panel = Some(self.options_panel());
+            return;
+        }
+        for arg in args {
+            if let Err(e) = self.set_one(arg) {
+                self.error(e);
+                return;
+            }
+        }
+    }
+
+    fn set_one(&mut self, arg: SetArg) -> Result<(), String> {
+        match arg {
+            SetArg::Query(name) => {
+                self.message = Some(self.option_text(&name));
+                Ok(())
+            }
+            SetArg::On(name) => self.set_bool(&name, true),
+            SetArg::Off(name) => self.set_bool(&name, false),
+            SetArg::Toggle(name) => {
+                let on = self.get_bool(&name);
+                self.set_bool(&name, !on)
+            }
+            SetArg::Assign(name, value) => {
+                let n: usize = value
+                    .parse()
+                    .map_err(|_| format!("E521: Number required after =: {name}={value}"))?;
+                self.set_number(&name, n)
+            }
+            SetArg::All => Ok(()),
+        }
+    }
+
+    fn get_bool(&self, name: &str) -> bool {
+        match name {
+            "smoothscroll" => self.smooth_scroll,
+            "images" => self.images,
+            "color" => self.color,
+            "whichkey" => self.which_key,
+            _ => false,
+        }
+    }
+
+    fn get_number(&self, name: &str) -> usize {
+        match name {
+            "scrolloff" => self.reader.scrolloff as usize,
+            "textwidth" => self.max_width.map_or(0, usize::from),
+            "foldlevel" => self.fold_level() as usize,
+            _ => 0,
+        }
+    }
+
+    fn set_bool(&mut self, name: &str, on: bool) -> Result<(), String> {
+        match name {
+            "smoothscroll" => self.smooth_scroll = on,
+            "whichkey" => self.which_key = on,
+            "color" => {
+                self.color = on;
+                self.relayout_needed = true;
+            }
+            "images" => {
+                if on && !self.figures.is_loaded() {
+                    self.figures = super::figures::Figures::load(&self.document);
+                }
+                self.images = on;
+                self.relayout_needed = true;
+            }
+            _ => return Err(format!("E474: Invalid argument: {name}")),
+        }
+        Ok(())
+    }
+
+    fn set_number(&mut self, name: &str, n: usize) -> Result<(), String> {
+        match name {
+            "scrolloff" => {
+                self.reader.scrolloff = n.min(u16::MAX as usize) as u16;
+                self.reader.set_height(&self.layout, self.reader.height);
+            }
+            "textwidth" => {
+                self.max_width = (n > 0).then(|| n.min(u16::MAX as usize) as u16);
+            }
+            "foldlevel" => {
+                let level = n.min(u8::MAX as usize) as u8;
+                self.reader.folds = self
+                    .layout
+                    .sections
+                    .iter()
+                    .filter(|s| s.level > level)
+                    .map(|s| s.element)
+                    .collect();
+                self.reader.refold = true;
+            }
+            _ => return Err(format!("E474: Invalid argument: {name}={n}")),
+        }
+        Ok(())
+    }
+
+    /// The fold level that matches the closed folds (as `zm`/`zr` see it).
+    fn fold_level(&self) -> u8 {
+        let sections = &self.layout.sections;
+        let closed = sections
+            .iter()
+            .filter(|s| self.reader.folds.contains(&s.element))
+            .map(|s| s.level)
+            .min();
+        match closed {
+            Some(level) => level.saturating_sub(1),
+            None => sections.iter().map(|s| s.level).max().unwrap_or(0),
+        }
+    }
+
+    /// `name=value` or `name` / `noname`, as vim prints it.
+    fn option_text(&self, name: &str) -> String {
+        match ex::option(name).map(|o| o.kind) {
+            Some(OptKind::Bool) if self.get_bool(name) => name.to_string(),
+            Some(OptKind::Bool) => format!("no{name}"),
+            Some(OptKind::Number) => format!("{name}={}", self.get_number(name)),
+            None => format!("E518: Unknown option: {name}"),
+        }
+    }
+
+    fn options_panel(&self) -> Panel {
+        Panel {
+            title: "Options".into(),
+            entries: OPTIONS
+                .iter()
+                .map(|o| (self.option_text(o.name), String::new()))
+                .collect(),
+        }
+    }
+
+    pub(super) fn marks_panel(&self) -> Panel {
+        let mut entries = Vec::new();
+        let l = &self.layout;
+        if let Some(t) = self.reader.marks.last_jump {
+            entries.push(("'".to_string(), line_preview(l, l.screen_pos(t).line)));
+        }
+        let mut marks: Vec<_> = self.reader.marks.map.iter().collect();
+        marks.sort();
+        for (c, t) in marks {
+            entries.push((c.to_string(), line_preview(l, l.screen_pos(*t).line)));
+        }
+        if entries.is_empty() {
+            entries.push((String::new(), "No marks set".into()));
+        }
+        Panel {
+            title: "Marks".into(),
+            entries,
+        }
+    }
+
+    /// `:w file`: export the document in the format its extension names.
+    fn write(&mut self, path: &str, force: bool) {
+        let path = expand_home(path);
+        if path.exists() && !force {
+            return self.error("E13: File exists (add ! to override)".into());
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let text = match ext.as_str() {
+            "md" | "markdown" => Ok(format_as_markdown(&self.document)),
+            "json" => serde_json::to_string_pretty(&self.document).map_err(|e| e.to_string()),
+            "csv" => Ok(format_as_csv(&self.document)),
+            "ans" | "ansi" => {
+                let options = AnsiOptions {
+                    terminal_width: self.layout.width.max(20) as usize,
+                    color_depth: ColorDepth::Auto,
+                };
+                export_to_ansi_with_options(&self.document, &options).map_err(|e| e.to_string())
+            }
+            _ => Ok(format_as_text(&self.document)),
+        };
+        let written = text.and_then(|t| {
+            std::fs::write(&path, &t)
+                .map(|_| t.lines().count())
+                .map_err(|e| format!("E212: Can't open file for writing: {e}"))
+        });
+        match written {
+            Ok(lines) => self.message = Some(format!("\"{}\" {lines}L written", path.display())),
+            Err(e) => self.error(e),
+        }
+    }
+}
+
+/// `~/x` to the home folder.
+fn expand_home(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => Path::new(path).to_path_buf(),
+    }
+}
+
+/// `line` number and its text, shortened, for mark lists.
+pub(super) fn line_preview(l: &crate::layout::DocLayout, line: usize) -> String {
+    let text: String = l
+        .lines
+        .get(line)
+        .map(|v| v.cells.iter().map(|c| c.c).collect())
+        .unwrap_or_default();
+    let text = text.trim();
+    let short: String = text.chars().take(48).collect();
+    let more = if text.chars().count() > 48 { "…" } else { "" };
+    format!("{:>5}  {short}{more}", line + 1)
+}

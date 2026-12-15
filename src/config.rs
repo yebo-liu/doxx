@@ -32,6 +32,12 @@ pub struct DisplayConfig {
     /// [display] restore_position = true: reopen a document where you left it.
     #[serde(default)]
     pub restore_position: Option<bool>,
+    /// [display] which_key = true: list the keys that can follow a prefix.
+    #[serde(default)]
+    pub which_key: Option<bool>,
+    /// [display] which_key_delay = 400: milliseconds before that list opens.
+    #[serde(default)]
+    pub which_key_delay: Option<u64>,
 }
 
 impl DisplayConfig {
@@ -45,6 +51,14 @@ impl DisplayConfig {
 
     pub fn restore_position(&self) -> bool {
         self.restore_position.unwrap_or(true)
+    }
+
+    pub fn which_key(&self) -> bool {
+        self.which_key.unwrap_or(true)
+    }
+
+    pub fn which_key_delay(&self) -> u64 {
+        self.which_key_delay.unwrap_or(400)
     }
 }
 
@@ -167,6 +181,8 @@ mod tests {
         assert_eq!(cfg.display.scrolloff(), 5);
         assert!(cfg.display.smooth_scroll());
         assert!(cfg.display.restore_position());
+        assert!(cfg.display.which_key());
+        assert_eq!(cfg.display.which_key_delay(), 400);
         assert_eq!(cfg.preset(), KeymapPreset::Vim);
     }
 

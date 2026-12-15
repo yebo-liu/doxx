@@ -87,6 +87,11 @@ impl Figures {
         }
     }
 
+    /// The terminal was asked how to draw images (images were on at some point).
+    pub fn is_loaded(&self) -> bool {
+        self.picker.is_some()
+    }
+
     /// Rows for each figure drawn `cols` wide: its true aspect, but at least 3
     /// and no taller than the window minus room for its caption.
     pub fn rows(&self, cols: u16, window_rows: u16) -> HashMap<usize, u16> {

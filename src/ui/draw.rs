@@ -37,6 +37,23 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_status(f, rows[1], app);
     draw_message(f, rows[2], app);
 
+    let panel = if app.show_hints {
+        app.hints_panel()
+    } else {
+        app.panel.clone()
+    };
+    if let Some(panel) = panel {
+        let width = rows[0].width;
+        let height = panel.height(width).min(rows[0].height);
+        let area = Rect {
+            y: rows[0].bottom() - height,
+            height,
+            ..rows[0]
+        };
+        clear(f, area);
+        panel.render(area, f.buffer_mut());
+    }
+
     if app.show_help {
         draw_help(f, app);
     }
@@ -96,7 +113,8 @@ fn draw_document(f: &mut Frame, area: Rect, app: &mut App) {
     );
 
     let c = app.reader.cursor;
-    if app.anim.is_none() && !app.show_help && app.reader.mode != Mode::Prompt && c.line >= top {
+    let typing = app.reader.mode == Mode::Prompt || app.cmdline.is_some();
+    if app.anim.is_none() && !app.show_help && !typing && c.line >= top {
         let row = c.line - top;
         if row < text.height as usize && c.col < text.width {
             f.set_cursor_position((text.x + c.col, text.y + row as u16));
@@ -192,8 +210,15 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_message(f: &mut Frame, area: Rect, app: &mut App) {
+    if let Some(c) = &app.cmdline {
+        let text = format!(":{}", c.edit.text);
+        let width = text.width() as u16;
+        f.render_widget(Paragraph::new(text), area);
+        f.set_cursor_position((area.x + width.min(area.width.saturating_sub(1)), area.y));
+        return;
+    }
     if let Some(p) = &app.reader.search.prompt {
-        let text = format!("{}{}", if p.forward { '/' } else { '?' }, p.text);
+        let text = format!("{}{}", if p.forward { '/' } else { '?' }, p.edit.text);
         let width = text.width() as u16;
         f.render_widget(Paragraph::new(text), area);
         f.set_cursor_position((area.x + width.min(area.width.saturating_sub(1)), area.y));
@@ -209,8 +234,13 @@ fn draw_message(f: &mut Frame, area: Rect, app: &mut App) {
         return;
     }
     if let Some(m) = &app.message {
+        let color = if app.message_is_error {
+            Color::Red
+        } else {
+            Color::Green
+        };
         f.render_widget(
-            Paragraph::new(m.as_str()).style(Style::default().fg(Color::Green)),
+            Paragraph::new(m.as_str()).style(Style::default().fg(color)),
             area,
         );
     }
@@ -236,6 +266,19 @@ const VIM_HELP: &[(&str, &str)] = &[
     (
         "Select",
         "v V   o other end   y yank   yy   yiw yap yis   y{motion}",
+    ),
+    (
+        "Jump",
+        "s + chars then a label   S label a block   Enter nearest",
+    ),
+    ("Fold", "zc zo za close/open/toggle   zC zO zA all levels"),
+    (
+        "",
+        "zM zR close/open all   zm zr one level   zj zk next/prev",
+    ),
+    (
+        "Command",
+        ":42  :set so=3  :set tw=80  :w notes.md  :marks  :noh  :q",
     ),
     (
         "Other",

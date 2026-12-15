@@ -1,6 +1,7 @@
 //! The interactive viewer: terminal setup, the event loop, and how keys,
 //! mouse events and reader outcomes change the app.
 
+mod command;
 mod draw;
 mod figures;
 mod noninteractive;
@@ -35,9 +36,11 @@ use crate::{
     layout::{DocLayout, LayoutOptions, Pos, Query, TextPos},
     reader::{Mode, Outcome, ReaderState},
     state::{DocumentState, StateManager},
-    vim::{Command, Feed, Motion, Scroll, VimParser},
+    vim::{hints, Command, Feed, Motion, PendingKind, Scroll, VimParser},
+    widgets::Panel,
     Cli,
 };
+use command::CmdLine;
 use figures::Figures;
 
 /// Length of an animated page move.
@@ -81,15 +84,32 @@ pub struct App {
     show_help: bool,
     clipboard: Option<Clipboard>,
     message: Option<String>,
+    /// `message` is an error (drawn in red).
+    message_is_error: bool,
     pending: String,
     color: bool,
     max_width: Option<u16>,
     smooth_scroll: bool,
     anim: Option<Animation>,
     figures: Figures,
+    /// Figures are drawn (`--images`, `:set images`).
+    images: bool,
     /// Where the text was drawn last (for mouse clicks).
     text_area: Rect,
     startup: Option<Startup>,
+    /// The `:` line being typed.
+    cmdline: Option<CmdLine>,
+    cmd_history: Vec<String>,
+    /// A list shown until the next key (`:marks`, `:set`).
+    panel: Option<Panel>,
+    which_key: bool,
+    which_key_delay: Duration,
+    /// When the pending key sequence started waiting, for which-key.
+    pending_since: Option<Instant>,
+    /// The which-key panel is showing.
+    show_hints: bool,
+    /// Colour, images or the width changed: rebuild the layout.
+    relayout_needed: bool,
 }
 
 impl App {
@@ -122,13 +142,23 @@ impl App {
             show_help: false,
             clipboard: Clipboard::new().ok(),
             message: None,
+            message_is_error: false,
             pending: String::new(),
             color: cli.color,
             max_width: config.display.max_width.filter(|w| *w > 0),
             smooth_scroll: config.display.smooth_scroll(),
             anim: None,
+            images: cli.images,
             figures,
             text_area: Rect::default(),
+            cmdline: None,
+            cmd_history: Vec::new(),
+            panel: None,
+            which_key: config.display.which_key(),
+            which_key_delay: Duration::from_millis(config.display.which_key_delay()),
+            pending_since: None,
+            show_hints: false,
+            relayout_needed: false,
             startup: Some(Startup {
                 saved,
                 search: cli.search.clone(),
@@ -139,24 +169,30 @@ impl App {
         }
     }
 
-    /// Rebuild the layout when the text area changes size.
+    /// Rebuild the layout when the text area changes size, folds change, or
+    /// an option that changes the layout was set.
     fn ensure_layout(&mut self, text: Rect) {
         let key = (text.width, text.height);
-        if key == self.layout_key && !self.layout.is_empty() {
+        let stale = key != self.layout_key
+            || self.layout.is_empty()
+            || self.reader.refold
+            || self.relayout_needed;
+        if !stale {
             return;
         }
         self.layout_key = key;
-        let opts = LayoutOptions {
-            color: self.color,
-            figure_rows: self.figures.rows(text.width, text.height),
-            folds: Default::default(),
-        };
-        let new = DocLayout::build(&self.document, text.width, &opts);
+        let refold = std::mem::take(&mut self.reader.refold);
+        self.relayout_needed = false;
+        let new = self.build_layout(text);
         if self.layout.is_empty() {
             self.reader.set_height(&new, text.height);
         } else {
             self.reader.height = text.height.max(1);
-            self.reader.relayout(&self.layout, &new);
+            if refold {
+                self.reader.refolded(&self.layout, &new);
+            } else {
+                self.reader.relayout(&self.layout, &new);
+            }
         }
         self.layout = new;
         self.figures.fit(&self.layout, text.height);
@@ -166,7 +202,37 @@ impl App {
         }
     }
 
+    fn build_layout(&self, text: Rect) -> DocLayout {
+        let opts = LayoutOptions {
+            color: self.color,
+            figure_rows: if self.images {
+                self.figures.rows(text.width, text.height)
+            } else {
+                HashMap::new()
+            },
+            folds: self.reader.folds.iter().copied().collect(),
+        };
+        DocLayout::build(&self.document, text.width, &opts)
+    }
+
+    /// Apply a fold change or option change right away, so the next key in
+    /// the same batch sees the new layout.
+    fn sync_layout(&mut self) {
+        if (self.reader.refold || self.relayout_needed) && self.text_area.width > 0 {
+            self.ensure_layout(self.text_area);
+        }
+    }
+
     fn apply_startup(&mut self, s: Startup) {
+        if let Some(saved) = &s.saved {
+            if !saved.folds.is_empty() {
+                self.reader.folds = saved.folds.iter().copied().collect();
+                let text = Rect::new(0, 0, self.layout_key.0, self.layout_key.1);
+                self.layout = self.build_layout(text);
+                self.figures.fit(&self.layout, text.height);
+            }
+            self.cmd_history = saved.command_history.clone();
+        }
         let l = &self.layout;
         // Start on the first character of text, not on a heading marker.
         self.reader.goto_text(l, TextPos::default(), false);
@@ -253,15 +319,30 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> bool {
+        let quit = self.handle_key_inner(key);
+        self.sync_layout();
+        self.update_hint_timer();
+        quit
+    }
+
+    fn handle_key_inner(&mut self, key: KeyEvent) -> bool {
         self.anim = None;
+        self.show_hints = false;
         if self.show_help {
             self.show_help = false;
+            return false;
+        }
+        if self.panel.take().is_some() {
             return false;
         }
         if self.view == View::Outline {
             return self.outline_key(key);
         }
+        if self.cmdline.is_some() {
+            return self.cmdline_key(key);
+        }
         self.message = None;
+        self.message_is_error = false;
         let outcome = if self.reader.mode == Mode::Prompt {
             self.reader.prompt_key(&self.layout, key)
         } else if self.reader.mode == Mode::Label {
@@ -360,7 +441,7 @@ impl App {
                     Err(e) => e,
                 });
             }
-            Outcome::CommandLine => {}
+            Outcome::CommandLine => self.cmdline = Some(CmdLine::default()),
             Outcome::Animate { from_top } => {
                 if self.smooth_scroll {
                     self.anim = Some(Animation {
@@ -389,6 +470,9 @@ impl App {
 
     fn handle_mouse(&mut self, mouse: MouseEvent) {
         self.anim = None;
+        if self.cmdline.is_some() || self.reader.mode == Mode::Label {
+            return;
+        }
         match (self.view, mouse.kind) {
             (View::Outline, MouseEventKind::ScrollUp) => self.outline_move(-1),
             (View::Outline, MouseEventKind::ScrollDown) => self.outline_move(1),
@@ -490,8 +574,19 @@ impl App {
                     .selected()
                     .and_then(|i| self.outline.get(i))
                     .map(|item| item.element_index);
-                if let Some(&line) = element.and_then(|e| self.layout.element_first_line.get(e)) {
-                    self.reader.goto_heading(&self.layout, line);
+                if let Some(e) = element {
+                    // Open the folds that hide the heading first.
+                    let hiding = crate::reader::fold::containing(&self.layout, e);
+                    if !hiding.is_empty() {
+                        for i in hiding {
+                            self.reader.folds.remove(&self.layout.sections[i].element);
+                        }
+                        self.reader.refold = true;
+                        self.sync_layout();
+                    }
+                    if let Some(&line) = self.layout.element_first_line.get(e) {
+                        self.reader.goto_heading(&self.layout, line);
+                    }
                 }
                 self.view = View::Document;
             }
@@ -499,6 +594,59 @@ impl App {
             _ => {}
         }
         false
+    }
+
+    /// Start or stop the which-key timer after a key.
+    fn update_hint_timer(&mut self) {
+        let waiting = self.vim
+            && self.which_key
+            && self.view == View::Document
+            && self.parser.pending_kind().is_some_and(has_hints);
+        if !waiting {
+            self.pending_since = None;
+            self.show_hints = false;
+        } else if self.pending_since.is_none() {
+            self.pending_since = Some(Instant::now());
+        }
+    }
+
+    /// Time left before the which-key panel opens, if it is due.
+    fn hint_wait(&self) -> Option<Duration> {
+        match self.pending_since {
+            Some(since) if !self.show_hints => {
+                Some(self.which_key_delay.saturating_sub(since.elapsed()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The which-key panel for the keys waiting now.
+    fn hints_panel(&self) -> Option<Panel> {
+        let kind = self.parser.pending_kind()?;
+        let mut entries: Vec<(String, String)> = Vec::new();
+        if matches!(kind, PendingKind::Mark | PendingKind::Quote { .. }) {
+            let l = &self.layout;
+            let mut marks: Vec<_> = self.reader.marks.map.iter().collect();
+            marks.sort();
+            for (c, t) in marks {
+                entries.push((
+                    c.to_string(),
+                    command::line_preview(l, l.screen_pos(*t).line),
+                ));
+            }
+            if let (PendingKind::Quote { .. }, Some(t)) = (kind, self.reader.marks.last_jump) {
+                entries.push(("'".into(), command::line_preview(l, l.screen_pos(t).line)));
+            }
+        }
+        entries.extend(
+            hints::hints(kind)
+                .iter()
+                .map(|h| (h.keys.to_string(), h.desc.to_string())),
+        );
+        (!entries.is_empty()).then(|| Panel {
+            title: self.pending.clone(),
+            entries,
+        })
     }
 
     /// The reading position and marks to remember for this document.
@@ -514,6 +662,8 @@ impl App {
                 .unwrap_or_default(),
             marks: self.reader.marks.map.clone(),
             search_history: self.reader.search.history.clone(),
+            folds: self.reader.folds.iter().copied().collect(),
+            command_history: self.cmd_history.clone(),
             ..DocumentState::default()
         };
         if !l.is_empty() {
@@ -580,10 +730,16 @@ fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<()> 
         }
         let wait = if app.anim.is_some() {
             Duration::from_millis(16)
+        } else if let Some(hint) = app.hint_wait() {
+            hint
         } else {
             Duration::from_secs(60)
         };
         if !event::poll(wait)? {
+            if app.hint_wait().is_some_and(|w| w.is_zero()) {
+                app.show_hints = true;
+                dirty = true;
+            }
             continue;
         }
         loop {
@@ -596,6 +752,11 @@ fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<()> 
         }
         dirty = true;
     }
+}
+
+/// Prefixes that get a which-key panel (any character follows `f`/`t`).
+fn has_hints(kind: PendingKind) -> bool {
+    kind != PendingKind::Find
 }
 
 /// The binding a key event matches in a keymap (Shift is part of the char).

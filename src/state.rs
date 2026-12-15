@@ -36,6 +36,12 @@ pub struct DocumentState {
     /// Recent searches, oldest first
     #[serde(default)]
     pub search_history: Vec<String>,
+    /// Element indices of folded headings
+    #[serde(default)]
+    pub folds: Vec<usize>,
+    /// Recent `:` commands, oldest first
+    #[serde(default)]
+    pub command_history: Vec<String>,
 }
 
 impl Default for DocumentState {
@@ -48,6 +54,8 @@ impl Default for DocumentState {
             top_pos: None,
             marks: HashMap::new(),
             search_history: Vec::new(),
+            folds: Vec::new(),
+            command_history: Vec::new(),
         }
     }
 }
@@ -199,6 +207,8 @@ mod tests {
             pos: Some(TextPos { block: 7, ch: 12 }),
             top_pos: Some(TextPos { block: 6, ch: 0 }),
             search_history: vec!["pole".into()],
+            folds: vec![4, 9],
+            command_history: vec!["set so=2".into()],
             ..DocumentState::default()
         };
         state.marks.insert('a', TextPos { block: 3, ch: 1 });
@@ -208,6 +218,8 @@ mod tests {
         assert_eq!(back.top_pos, state.top_pos);
         assert_eq!(back.marks, state.marks);
         assert_eq!(back.search_history, state.search_history);
+        assert_eq!(back.folds, state.folds);
+        assert_eq!(back.command_history, state.command_history);
     }
 
     #[test]
