@@ -59,7 +59,7 @@ pub fn search(layout: &DocLayout, q: &Query) -> Vec<Match> {
     }
     let mut out = Vec::new();
     for (block, b) in layout.blocks.iter().enumerate() {
-        let hay: Vec<char> = b.text.chars().map(|c| fold(c, q.case_sensitive)).collect();
+        let hay: Vec<char> = b.chars.iter().map(|&c| fold(c, q.case_sensitive)).collect();
         if hay.len() < needle.len() {
             continue;
         }

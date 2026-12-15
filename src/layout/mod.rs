@@ -92,6 +92,8 @@ pub struct Block {
     pub kind: BlockKind,
     /// Plain, unwrapped text (what yank and search see).
     pub text: String,
+    /// `text` as chars, for char-indexed access.
+    pub chars: Vec<char>,
     /// Length of `text` in chars.
     pub len: usize,
     /// Lines that show this block.

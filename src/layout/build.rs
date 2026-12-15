@@ -67,10 +67,12 @@ impl Builder<'_> {
         para_start: bool,
     ) -> usize {
         let start = self.out.lines.len();
+        let chars: Vec<char> = text.chars().collect();
         self.out.blocks.push(Block {
             element,
             kind,
-            len: text.chars().count(),
+            len: chars.len(),
+            chars,
             text,
             lines: start..start,
             para_start,
