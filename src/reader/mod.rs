@@ -4,8 +4,8 @@
 //!
 //! [`DocLayout`]: crate::layout::DocLayout
 
-pub mod labels;
 pub mod fold;
+pub mod labels;
 pub mod marks;
 pub mod search;
 mod select;

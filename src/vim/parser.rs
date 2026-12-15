@@ -164,8 +164,6 @@ impl VimParser {
     /// What the next key would complete, for the which-key panel: the pending
     /// prefix, else [`PendingKind::Yank`] while a `y` waits (a count typed
     /// after it included). `None` when idle or when only a count is pending.
-    // Wired into the app in part 2, task 6.
-    #[allow(dead_code)]
     pub fn pending_kind(&self) -> Option<PendingKind> {
         match self.prefix {
             Some(prefix) => Some(prefix.kind()),

@@ -391,11 +391,11 @@ fn history_recall_with_up() {
     search(&mut r, &l, true, "line 2");
     r.apply(&l, Command::StartSearch { forward: true });
     r.prompt_key(&l, key(KeyCode::Up));
-    assert_eq!(r.search.prompt.as_ref().unwrap().text, "line 2");
+    assert_eq!(r.search.prompt.as_ref().unwrap().edit.text, "line 2");
     r.prompt_key(&l, key(KeyCode::Up));
-    assert_eq!(r.search.prompt.as_ref().unwrap().text, "line 1");
+    assert_eq!(r.search.prompt.as_ref().unwrap().edit.text, "line 1");
     r.prompt_key(&l, key(KeyCode::Down));
-    assert_eq!(r.search.prompt.as_ref().unwrap().text, "line 2");
+    assert_eq!(r.search.prompt.as_ref().unwrap().edit.text, "line 2");
 }
 
 fn wrapped_para() -> (DocLayout, ReaderState) {
@@ -983,4 +983,21 @@ fn folding_keeps_the_cursor_row_on_screen() {
     assert_eq!(f.closed(), vec![20]);
     assert_eq!(f.r.cursor.line, 40);
     assert_eq!(f.r.cursor.line - f.r.top, row);
+}
+
+#[test]
+fn yy_on_a_closed_fold_yanks_its_text() {
+    let d = doc(vec![
+        heading(1, "One", None),
+        para("alpha"),
+        para("beta"),
+        heading(1, "Two", None),
+    ]);
+    let mut o = opts();
+    o.folds.insert(0);
+    let l = DocLayout::build(&d, 40, &o);
+    let mut r = ReaderState::new(3);
+    r.set_height(&l, 10);
+    let text = yanked(r.apply(&l, yank(YankTarget::Line)));
+    assert_eq!(text, "One\n\nalpha\n\nbeta");
 }

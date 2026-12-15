@@ -1,8 +1,5 @@
 //! Line editing shared by the search prompt and the `:` command line.
 
-// Wired into the app in part 2, task 6.
-#![allow(dead_code)]
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// What a key did to the line.

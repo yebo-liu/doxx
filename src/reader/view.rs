@@ -10,6 +10,7 @@ use super::marks::{JumpList, Marks};
 use super::search::{Prompt, SearchState};
 use super::{fold, select, text};
 use crate::layout::{search, DocLayout, Pos, Query, TextPos};
+use crate::vim::line_edit::{Edit, LineEdit};
 use crate::vim::{Command, FindKind, Motion, Scroll, TextObject, VisualKind, YankTarget};
 
 /// `want_col` value that keeps the cursor at the end of each line (after `$`).
@@ -171,8 +172,6 @@ impl ReaderState {
     ///     r.refolded(&old, &new);
     /// }
     /// ```
-    // Called by the app once folds are wired in (part 2, task 6).
-    #[allow(dead_code)]
     pub fn refolded(&mut self, old: &DocLayout, new: &DocLayout) {
         self.relayout(old, new);
         if let Some((t, line_start)) = self.target.take() {
@@ -342,13 +341,12 @@ impl ReaderState {
             }
             Command::StartSearch { forward } => {
                 self.search.prompt = Some(Prompt {
-                    text: String::new(),
+                    edit: LineEdit::new(),
                     forward,
                     origin: self.cursor,
                     origin_top: self.top,
                     origin_want: self.want_col,
                     saved: (self.search.query.clone(), self.search.matches.clone()),
-                    hist: None,
                 });
                 self.mode = Mode::Prompt;
                 Outcome::None
@@ -749,46 +747,12 @@ impl ReaderState {
             self.mode = Mode::Normal;
             return Outcome::None;
         };
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
-            KeyCode::Esc => return self.cancel_prompt(p),
-            KeyCode::Char('c') if ctrl => return self.cancel_prompt(p),
-            KeyCode::Enter => return self.accept_prompt(l, p),
-            KeyCode::Backspace if p.text.is_empty() => return self.cancel_prompt(p),
-            KeyCode::Backspace => {
-                p.text.pop();
-            }
-            KeyCode::Char('u') if ctrl => p.text.clear(),
-            KeyCode::Char('w') if ctrl => {
-                let trimmed = p.text.trim_end().len();
-                p.text.truncate(trimmed);
-                let cut = p.text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
-                p.text.truncate(cut);
-            }
-            KeyCode::Up | KeyCode::Down => {
-                let h = &self.search.history;
-                if h.is_empty() {
-                    self.search.prompt = Some(p);
-                    return Outcome::None;
-                }
-                let idx = match (key.code, p.hist) {
-                    (KeyCode::Up, None) => Some(h.len() - 1),
-                    (KeyCode::Up, Some(i)) => Some(i.saturating_sub(1)),
-                    (KeyCode::Down, Some(i)) if i + 1 < h.len() => Some(i + 1),
-                    _ => None,
-                };
-                p.hist = idx;
-                p.text = idx.map(|i| h[i].clone()).unwrap_or_default();
-            }
-            KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-                p.text.push(c);
-            }
-            _ => {
-                self.search.prompt = Some(p);
-                return Outcome::None;
-            }
+        match p.edit.key(key, &self.search.history) {
+            Edit::Cancel => return self.cancel_prompt(p),
+            Edit::Accept => return self.accept_prompt(l, p),
+            Edit::Changed => self.incremental(l, &p),
+            Edit::Unchanged => {}
         }
-        self.incremental(l, &p);
         self.search.prompt = Some(p);
         Outcome::None
     }
@@ -798,11 +762,11 @@ impl ReaderState {
         self.cursor = p.origin;
         self.top = p.origin_top;
         self.want_col = p.origin_want;
-        if p.text.is_empty() {
+        if p.edit.text.is_empty() {
             self.search.matches.clear();
             return;
         }
-        let q = Query::new(&p.text);
+        let q = Query::new(&p.edit.text);
         self.search.matches = search(l, &q);
         self.highlight = true;
         if let Some((i, _)) = self.search.find(l.text_pos(p.origin), p.forward) {
@@ -826,13 +790,13 @@ impl ReaderState {
     }
 
     fn accept_prompt(&mut self, l: &DocLayout, p: Prompt) -> Outcome {
-        let text = if p.text.is_empty() {
+        let text = if p.edit.text.is_empty() {
             match self.search.history.last() {
                 Some(h) => h.clone(),
                 None => return self.cancel_prompt(p),
             }
         } else {
-            p.text.clone()
+            p.edit.text.clone()
         };
         self.cursor = p.origin;
         self.top = p.origin_top;

@@ -107,6 +107,23 @@ pub fn line_range(l: &DocLayout, first: usize, last: usize) -> Option<(TextPos, 
             .or_else(|| max_ch(l, end_line))
             .unwrap_or(0)
     };
+    // A closed fold's line stands for its hidden text too.
+    let (eb, end_ch) = if end_line + 1 >= block.lines.end {
+        let mut b = eb;
+        while l.blocks.get(b + 1).is_some_and(|n| n.hidden) {
+            b += 1;
+        }
+        (
+            b,
+            if b == eb {
+                end_ch
+            } else {
+                l.blocks[b].len.saturating_sub(1)
+            },
+        )
+    } else {
+        (eb, end_ch)
+    };
     Some((
         TextPos {
             block: sb,

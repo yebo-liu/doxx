@@ -1,13 +1,15 @@
 //! Search state: the active query, its matches, history and the prompt.
 
 use crate::layout::{search, DocLayout, Match, Pos, Query, TextPos};
+use crate::vim::line_edit::LineEdit;
 
 const MAX_HISTORY: usize = 50;
 
 /// The `/` or `?` line being typed.
 #[derive(Debug, Clone)]
 pub struct Prompt {
-    pub text: String,
+    /// The text typed, with its history position.
+    pub edit: LineEdit,
     pub forward: bool,
     /// Where the search started, restored on Esc.
     pub origin: Pos,
@@ -15,8 +17,6 @@ pub struct Prompt {
     pub origin_want: u16,
     /// Query and matches before the prompt opened, restored on Esc.
     pub saved: (Option<Query>, Vec<Match>),
-    /// Position in `history` while browsing it with Up/Down.
-    pub hist: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default)]

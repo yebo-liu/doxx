@@ -562,7 +562,7 @@ pub fn para_fwd(l: &DocLayout, from: Pos, count: usize) -> Pos {
     let line = l
         .blocks
         .iter()
-        .filter(|b| b.para_start && b.lines.start > from.line)
+        .filter(|b| b.para_start && !b.hidden && b.lines.start > from.line)
         .map(|b| b.lines.start)
         .nth(count.max(1) - 1)
         .unwrap_or(l.last_line());
@@ -577,7 +577,7 @@ pub fn para_back(l: &DocLayout, from: Pos, count: usize) -> Pos {
         .blocks
         .iter()
         .rev()
-        .filter(|b| b.para_start && b.lines.start < from.line)
+        .filter(|b| b.para_start && !b.hidden && b.lines.start < from.line)
         .map(|b| b.lines.start)
         .nth(count.max(1) - 1)
         .unwrap_or(0);

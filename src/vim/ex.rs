@@ -4,9 +4,6 @@
 //! errors carry vim's numbers. See
 //! `docs/superpowers/specs/2026-12-15-vim-plus-design.md`.
 
-// Wired into the app in part 2, task 6.
-#![allow(dead_code)]
-
 /// A parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ex {

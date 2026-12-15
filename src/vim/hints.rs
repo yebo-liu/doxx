@@ -1,8 +1,5 @@
 //! Which-key tables: what may follow each pending prefix, in plain words.
 
-// Wired into the app in part 2, task 6.
-#![allow(dead_code)]
-
 use super::PendingKind;
 
 /// One possible continuation: the keys to type after the prefix and what they do.
