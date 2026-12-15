@@ -31,7 +31,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 # Document parsing
-docx-rs = "0.4"
+docx-rs = { version = "0.4", default-features = false }  # "image" re-encodes every picture to PNG on load
 
 # Terminal UI
 ratatui = "0.29"
