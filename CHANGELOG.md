@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Declared minimum supported Rust version (MSRV) of 1.88 in `Cargo.toml` ([#87](https://github.com/bgreenwell/doxx/issues/87))
 
 ### Changed
+- Documents with many pictures open up to 10 times faster: pictures are no longer decoded and re-encoded while the file is read
 - `vim` is the default keymap preset; `default` and `less` remain available
 - The viewer scrolls by screen line rather than by paragraph, and the border box is gone, leaving the full window for text, a status line and a message line
 - Search runs in the document view instead of a separate results page
