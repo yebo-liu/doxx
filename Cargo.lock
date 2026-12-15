@@ -712,6 +712,7 @@ version = "0.1.4"
 dependencies = [
  "anyhow",
  "arboard",
+ "base64 0.22.1",
  "clap",
  "crossterm 0.28.1",
  "dirs",

@@ -44,6 +44,7 @@ mod strikethrough_tests {
         let run = FormattedRun {
             text: "This text is struck through".to_string(),
             formatting,
+            ..Default::default()
         };
 
         assert!(run.formatting.strikethrough);
@@ -112,10 +113,12 @@ mod strikethrough_tests {
             FormattedRun {
                 text: "First part ".to_string(),
                 formatting: formatting1,
+                ..Default::default()
             },
             FormattedRun {
                 text: "second part".to_string(),
                 formatting: formatting2,
+                ..Default::default()
             },
         ];
 
@@ -150,10 +153,12 @@ mod strikethrough_tests {
             FormattedRun {
                 text: "Struck text ".to_string(),
                 formatting: formatting1,
+                ..Default::default()
             },
             FormattedRun {
                 text: "normal text".to_string(),
                 formatting: formatting2,
+                ..Default::default()
             },
         ];
 

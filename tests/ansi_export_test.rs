@@ -154,9 +154,13 @@ fn create_test_document() -> Document {
             runs: vec![FormattedRun {
                 text: "This is a simple paragraph.".to_string(),
                 formatting: TextFormatting::default(),
+                ..Default::default()
             }],
         }],
         image_options: Default::default(),
+        comments: Vec::new(),
+        notes: Vec::new(),
+        citations: Vec::new(),
     }
 }
 
@@ -199,22 +203,29 @@ fn create_formatted_document() -> Document {
                 FormattedRun {
                     text: "Bold text ".to_string(),
                     formatting: bold_formatting,
+                    ..Default::default()
                 },
                 FormattedRun {
                     text: "italic text ".to_string(),
                     formatting: italic_formatting,
+                    ..Default::default()
                 },
                 FormattedRun {
                     text: "underlined text ".to_string(),
                     formatting: underline_formatting,
+                    ..Default::default()
                 },
                 FormattedRun {
                     text: "strikethrough text".to_string(),
                     formatting: strikethrough_formatting,
+                    ..Default::default()
                 },
             ],
         }],
         image_options: Default::default(),
+        comments: Vec::new(),
+        notes: Vec::new(),
+        citations: Vec::new(),
     }
 }
 
@@ -247,14 +258,19 @@ fn create_colored_document() -> Document {
                 FormattedRun {
                     text: "Red text ".to_string(),
                     formatting: red_formatting,
+                    ..Default::default()
                 },
                 FormattedRun {
                     text: "Blue text".to_string(),
                     formatting: blue_formatting,
+                    ..Default::default()
                 },
             ],
         }],
         image_options: Default::default(),
+        comments: Vec::new(),
+        notes: Vec::new(),
+        citations: Vec::new(),
     }
 }
 
@@ -279,6 +295,7 @@ fn create_list_document() -> Document {
                         runs: vec![FormattedRun {
                             text: "First item".to_string(),
                             formatting: TextFormatting::default(),
+                            ..Default::default()
                         }],
                         level: 0,
                     },
@@ -286,6 +303,7 @@ fn create_list_document() -> Document {
                         runs: vec![FormattedRun {
                             text: "Second item".to_string(),
                             formatting: TextFormatting::default(),
+                            ..Default::default()
                         }],
                         level: 0,
                     },
@@ -293,6 +311,7 @@ fn create_list_document() -> Document {
                         runs: vec![FormattedRun {
                             text: "Nested item".to_string(),
                             formatting: TextFormatting::default(),
+                            ..Default::default()
                         }],
                         level: 1,
                     },
@@ -304,6 +323,7 @@ fn create_list_document() -> Document {
                     runs: vec![FormattedRun {
                         text: "Bullet item".to_string(),
                         formatting: TextFormatting::default(),
+                        ..Default::default()
                     }],
                     level: 0,
                 }],
@@ -311,6 +331,9 @@ fn create_list_document() -> Document {
             },
         ],
         image_options: Default::default(),
+        comments: Vec::new(),
+        notes: Vec::new(),
+        citations: Vec::new(),
     }
 }
 
@@ -371,6 +394,9 @@ fn create_table_document() -> Document {
         },
         elements: vec![DocumentElement::Table { table }],
         image_options: Default::default(),
+        comments: Vec::new(),
+        notes: Vec::new(),
+        citations: Vec::new(),
     }
 }
 

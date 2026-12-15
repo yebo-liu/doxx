@@ -107,6 +107,9 @@ pub fn load_document(file_path: &Path, image_options: ImageOptions) -> Result<Do
         metadata,
         elements,
         image_options,
+        comments: Vec::new(),
+        notes: Vec::new(),
+        citations: Vec::new(),
     })
 }
 
@@ -294,6 +297,7 @@ fn extract_formatted_runs(para: &docx_rs::Paragraph) -> (Vec<FormattedRun>, Vec<
                 formatted_runs.push(FormattedRun {
                     text: run_text,
                     formatting: run_formatting,
+                    ..Default::default()
                 });
             }
         }
@@ -356,6 +360,7 @@ fn push_word_list_item(
         let prefix_run = FormattedRun {
             text: prefix_text,
             formatting: TextFormatting::default(),
+            ..Default::default()
         };
 
         // Insert prefix run at the beginning, preserving text formatting
@@ -370,6 +375,7 @@ fn push_word_list_item(
             runs: vec![FormattedRun {
                 text: list_text,
                 formatting: TextFormatting::default(),
+                ..Default::default()
             }],
         });
     }
@@ -532,6 +538,7 @@ fn weave_inline_equations(content_items: &[ParagraphContent]) -> Vec<FormattedRu
                     new_runs.push(FormattedRun {
                         text: accumulated_text.clone(),
                         formatting: TextFormatting::default(),
+                        ..Default::default()
                     });
                     accumulated_text.clear();
                 }
@@ -539,6 +546,7 @@ fn weave_inline_equations(content_items: &[ParagraphContent]) -> Vec<FormattedRu
                 new_runs.push(FormattedRun {
                     text: format!("${latex}$"),
                     formatting: TextFormatting::default(),
+                    ..Default::default()
                 });
             }
         }
@@ -549,6 +557,7 @@ fn weave_inline_equations(content_items: &[ParagraphContent]) -> Vec<FormattedRu
         new_runs.push(FormattedRun {
             text: accumulated_text,
             formatting: TextFormatting::default(),
+            ..Default::default()
         });
     }
 

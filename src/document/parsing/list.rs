@@ -191,6 +191,7 @@ fn clean_list_item_runs(runs: Vec<FormattedRun>) -> Vec<FormattedRun> {
                     result_runs.push(FormattedRun {
                         text: keep_text.trim_start().to_string(),
                         formatting: run.formatting,
+                        ..Default::default()
                     });
                 }
                 chars_to_remove = 0;
@@ -209,6 +210,7 @@ mod tests {
         FormattedRun {
             text: text.to_string(),
             formatting: TextFormatting::default(),
+            ..Default::default()
         }
     }
 
@@ -220,6 +222,7 @@ mod tests {
         FormattedRun {
             text: text.to_string(),
             formatting,
+            ..Default::default()
         }
     }
 

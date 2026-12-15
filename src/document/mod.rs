@@ -11,6 +11,7 @@ pub(crate) mod loader;
 pub mod models;
 pub(crate) mod parsing;
 pub mod query;
+pub mod view;
 
 // Re-export all models and query functions
 pub use models::*;

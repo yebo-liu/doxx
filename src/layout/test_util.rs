@@ -17,6 +17,9 @@ pub fn doc(elements: Vec<DocumentElement>) -> Document {
         },
         elements,
         image_options: ImageOptions::default(),
+        comments: Vec::new(),
+        notes: Vec::new(),
+        citations: Vec::new(),
     }
 }
 
@@ -24,6 +27,7 @@ pub fn run(text: &str) -> FormattedRun {
     FormattedRun {
         text: text.into(),
         formatting: TextFormatting::default(),
+        ..Default::default()
     }
 }
 
