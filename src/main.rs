@@ -182,13 +182,26 @@ async fn main() -> Result<()> {
         document::load_document(&file_path_clone, image_options)
     })
     .await??;
+    if cli.export.is_some() {
+        if let Some(note) = document::convert::notice(&file_path) {
+            eprintln!("doxx: {note}");
+        }
+    }
 
     // Handle image extraction flag
     if let Some(extract_dir) = &cli.extract_images {
         use image_extractor::ImageExtractor;
 
         let mut extractor = ImageExtractor::new()?;
-        extractor.extract_images_from_docx(&file_path)?;
+        // A .doc goes through a temporary .docx, as for reading.
+        let converted = match document::convert::format(&file_path)? {
+            document::convert::Format::Legacy => Some(document::convert::to_docx(&file_path)?),
+            document::convert::Format::Docx => None,
+        };
+        let docx_path = converted
+            .as_ref()
+            .map_or(file_path.as_path(), |c| c.path.as_path());
+        extractor.extract_images_from_docx(docx_path)?;
 
         // Copy extracted images to the specified directory
         std::fs::create_dir_all(extract_dir)?;

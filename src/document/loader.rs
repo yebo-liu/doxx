@@ -62,6 +62,19 @@ struct ParsingState<'a> {
 /// 6. Post-processes elements (grouping lists, cleaning markers)
 /// 7. Returns a fully parsed Document
 pub fn load_document(file_path: &Path, image_options: ImageOptions) -> Result<Document> {
+    // A Word 97-2003 .doc is read through a temporary .docx.
+    if super::convert::format(file_path)? == super::convert::Format::Legacy {
+        let converted = super::convert::to_docx(file_path)?;
+        let mut document = load_docx(&converted.path, image_options)?;
+        document.title = extract_title(file_path);
+        document.metadata.file_path = file_path.to_string_lossy().to_string();
+        document.metadata.file_size = std::fs::metadata(file_path)?.len();
+        return Ok(document);
+    }
+    load_docx(file_path, image_options)
+}
+
+fn load_docx(file_path: &Path, image_options: ImageOptions) -> Result<Document> {
     // Validate file type before attempting to parse
     validate_docx_file(file_path)?;
 

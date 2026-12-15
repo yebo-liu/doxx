@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Word 97-2003 `.doc` files open too: they are converted to `.docx` with LibreOffice when installed, else with macOS's `textutil` (text only); a `.docx` renamed `.doc` is read directly
 - Vim-style reading: a cursor with word, sentence, paragraph and heading motions, counts, `f`/`t` finds, marks, a jump list, visual selection and yank to the clipboard (OSC 52 over SSH)
 - Search with `/` and `?` highlights matches as you type, keeps a history, and `*`/`#` search for the word under the cursor
 - doxx reopens each document where you left it, with its marks and search history (`[display] restore_position`)

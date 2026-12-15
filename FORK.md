@@ -25,6 +25,7 @@ Remotes: `origin` = github.com/yebo-liu/doxx, `upstream` = github.com/bgreenwell
 | Review view | Markup / Final / Original (`gr`), review sidebar (`R`), `]c` `]a` `]r` `]n` jumps, `K` popup, `gx` opens links and DOIs | `review = "markup"` |
 | Citations | `gd` to the reference list or note, `gz` to Zotero (local API), choose a work in `K`; citations typed as text linked to the reference list | Zotero's local API on |
 | Heading styles | Styles based on a Heading style, with an outline level, or named "heading N" are headings | none |
+| `.doc` files | Converted to `.docx` with LibreOffice (else macOS `textutil`), in a temp folder | `DOXX_SOFFICE` |
 | `?` help | `?` opens the cheat sheet (scrolls on short screens); `/` + `N` searches backward | none |
 | Vim plus | Folds (`zc` `zo` `za` `zM` `zR`...), jump labels (`s`, `S`), which-key panel, `:` command line (`:set`, `:w`, `:marks`...) | `which_key = true`, `which_key_delay = 400` |
 | Reading core | Vim reader: screen-line layout with a cursor, motions, counts, search, marks, jumps, visual yank, smooth paging, cropped figures, saved position. `vim` is the default preset | `scrolloff = 5`, `smooth_scroll = true`, `restore_position = true` |

@@ -17,10 +17,14 @@ pub(crate) fn validate_docx_file(file_path: &Path) -> Result<()> {
         .and_then(|ext| ext.to_str())
         .unwrap_or("");
 
-    if extension != "docx" {
+    // A .doc that is really a zip package (renamed .docx) is read as one.
+    if !matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "docx" | "docm" | "dotx" | "dotm" | "doc"
+    ) {
         bail!(
-            "Invalid file format. Expected .docx file, got .{}\n\
-            Note: doxx only supports Word .docx files (not .doc, .xlsx, .zip, etc.)",
+            "Invalid file format. Expected a Word document (.docx or .doc), got .{}\n\
+            Note: doxx reads Word documents only (not .xlsx, .zip, etc.)",
             extension
         );
     }

@@ -174,8 +174,10 @@ cargo build --release
 
 ## Usage
 
+**Older `.doc` files** (Word 97-2003) are read by converting them to `.docx` first, in a temporary folder. doxx uses [LibreOffice](https://www.libreoffice.org) when it is installed (`brew install --cask libreoffice` on macOS), which keeps tables, pictures, comments, tracked changes and notes; set `DOXX_SOFFICE` if `soffice` is somewhere unusual. Without it, macOS's built-in `textutil` is used, which keeps the text, headings, lists and formatting only, and doxx says so. A `.docx` that was renamed `.doc` is read directly.
+
 ```bash
-# View a document
+# View a document (.docx, or an older .doc; see below)
 doxx report.docx
 
 # Search for content

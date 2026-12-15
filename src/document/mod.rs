@@ -6,6 +6,7 @@
 //! During refactoring: Incrementally extracting modules
 
 pub(crate) mod cleanup;
+pub mod convert;
 pub(crate) mod io;
 pub(crate) mod loader;
 pub mod models;

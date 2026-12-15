@@ -9,7 +9,7 @@ mod review;
 
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -748,6 +748,11 @@ pub async fn run_viewer(document: Document, cli: &Cli, config: &Config) -> Resul
     let mut terminal = Terminal::new(backend)?;
 
     let mut app = App::new(document, cli, config);
+    if let Some(note) =
+        crate::document::convert::notice(Path::new(&app.document.metadata.file_path))
+    {
+        app.message = Some(note);
+    }
     let res = run_app(&mut terminal, &mut app);
     save_app_state(&app);
 
