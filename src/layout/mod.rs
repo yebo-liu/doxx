@@ -202,18 +202,29 @@ impl DocLayout {
 
     /// Screen position of a source position. Out-of-range values are clamped;
     /// a char without a cell (a space dropped at a wrap) maps to the cell
-    /// before it.
+    /// before it. Text inside a closed fold maps to the closed heading's first
+    /// text cell.
     pub fn screen_pos(&self, t: TextPos) -> Pos {
-        let Some(block) = self
-            .blocks
-            .get(t.block.min(self.blocks.len().saturating_sub(1)))
-        else {
+        let index = t.block.min(self.blocks.len().saturating_sub(1));
+        let Some(block) = self.blocks.get(index) else {
             return Pos::default();
         };
+        if block.hidden {
+            // A hidden block's empty range sits on the closed heading's first line.
+            if let Some(heading) = self.lines.get(block.lines.start).and_then(|v| v.block) {
+                if heading != index && !self.blocks[heading].hidden {
+                    return self.screen_pos(TextPos {
+                        block: heading,
+                        ch: 0,
+                    });
+                }
+            }
+        }
         let mut best: Option<(usize, Pos)> = None;
         let mut first: Option<(usize, Pos)> = None;
-        for line in block.lines.clone() {
-            for cell in &self.lines[line].cells {
+        let lines = self.lines.get(block.lines.clone()).unwrap_or_default();
+        for (line, v) in (block.lines.start..).zip(lines) {
+            for cell in &v.cells {
                 if let Some(ch) = cell.ch {
                     let p = Pos {
                         line,
@@ -229,7 +240,7 @@ impl DocLayout {
             }
         }
         best.or(first).map(|(_, p)| p).unwrap_or(Pos {
-            line: block.lines.start,
+            line: block.lines.start.min(self.last_line()),
             col: 0,
         })
     }
@@ -281,6 +292,7 @@ impl DocLayout {
 mod tests {
     use super::*;
     use crate::layout::test_util::*;
+    use ratatui::style::{Color, Style};
 
     #[test]
     fn paragraph_wraps_and_maps_chars() {
@@ -442,6 +454,316 @@ mod tests {
                 ch: second
             }),
             Pos { line: 1, col: 0 }
+        );
+    }
+
+    // --- Folds -------------------------------------------------------------
+
+    /// Unfolded at width 40:
+    /// 0 "■ Intro", 2 "intro text", 4 "  ▶ Background", 6 "background text",
+    /// 8 "■ Methods", 10 "methods text" (blank lines between).
+    fn sectioned() -> Document {
+        doc(vec![
+            heading(1, "Intro", None),
+            para("intro text"),
+            heading(2, "Background", None),
+            para("background text"),
+            heading(1, "Methods", None),
+            para("methods text"),
+        ])
+    }
+
+    fn folded(d: &Document, width: u16, folds: &[usize]) -> DocLayout {
+        let mut o = opts();
+        o.folds = folds.iter().copied().collect();
+        DocLayout::build(d, width, &o)
+    }
+
+    fn texts(l: &DocLayout) -> Vec<String> {
+        l.lines.iter().map(line_text).collect()
+    }
+
+    #[test]
+    fn sections_cover_nested_headings() {
+        let l = DocLayout::build(&sectioned(), 40, &opts());
+        let s = |element, level, end, block| Section {
+            element,
+            level,
+            end,
+            block,
+        };
+        assert_eq!(
+            l.sections,
+            vec![s(0, 1, 4, 0), s(2, 2, 4, 2), s(4, 1, 6, 4)]
+        );
+    }
+
+    #[test]
+    fn section_ends_at_next_heading_of_same_or_higher_level() {
+        let d = doc(vec![
+            para("front"),
+            heading(1, "A", None),
+            heading(3, "A.x", None),
+            para("deep"),
+            heading(2, "A.1", None),
+            list(&["one", "two"], false),
+            heading(1, "B", None),
+        ]);
+        let l = DocLayout::build(&d, 40, &opts());
+        let got: Vec<(usize, u8, usize, usize)> = l
+            .sections
+            .iter()
+            .map(|s| (s.element, s.level, s.end, s.block))
+            .collect();
+        // Blocks: 0 front, 1 A, 2 A.x, 3 deep, 4 A.1, 5-6 list items, 7 B.
+        assert_eq!(
+            got,
+            vec![(1, 1, 6, 1), (2, 3, 4, 2), (4, 2, 6, 4), (6, 1, 7, 7)]
+        );
+    }
+
+    #[test]
+    fn no_folds_is_the_unfolded_layout() {
+        let d = sectioned();
+        let plain = DocLayout::build(&d, 40, &opts());
+        let none = folded(&d, 40, &[]);
+        assert_eq!(texts(&plain), texts(&none));
+        assert_eq!(
+            texts(&plain),
+            vec![
+                "■ Intro",
+                "",
+                "intro text",
+                "",
+                "  ▶ Background",
+                "",
+                "background text",
+                "",
+                "■ Methods",
+                "",
+                "methods text",
+            ]
+        );
+        assert!(plain.blocks.iter().all(|b| !b.hidden));
+    }
+
+    #[test]
+    fn closed_heading_hides_its_section_and_keeps_blocks() {
+        let d = sectioned();
+        let plain = DocLayout::build(&d, 40, &opts());
+        let l = folded(&d, 40, &[0]);
+        assert_eq!(
+            texts(&l),
+            vec!["■ Intro  ⋯ 6 lines", "", "■ Methods", "", "methods text"]
+        );
+        assert_eq!(l.blocks.len(), plain.blocks.len());
+        for (a, b) in l.blocks.iter().zip(&plain.blocks) {
+            assert_eq!(a.text, b.text);
+            assert_eq!(a.chars, b.chars);
+            assert_eq!(a.element, b.element);
+        }
+        let hidden: Vec<bool> = l.blocks.iter().map(|b| b.hidden).collect();
+        assert_eq!(hidden, vec![false, true, true, true, false, false]);
+        for b in &l.blocks[1..4] {
+            assert_eq!(b.lines, 0..0);
+        }
+        assert_eq!(l.blocks[0].lines, 0..1);
+        assert_eq!(l.blocks[4].lines, 2..3);
+        assert_eq!(l.blocks[5].lines, 4..5);
+        assert_eq!(l.lines[2].block, Some(4));
+    }
+
+    #[test]
+    fn fold_suffix_counts_hidden_lines_and_has_no_source() {
+        let d = sectioned();
+        let l = folded(&d, 40, &[2]);
+        assert_eq!(line_text(&l.lines[4]), "  ▶ Background  ⋯ 2 lines");
+        let heading_cells = "  ▶ Background".chars().count();
+        let cells = &l.lines[4].cells;
+        assert_eq!(cells.len(), "  ▶ Background  ⋯ 2 lines".chars().count());
+        assert!(cells[heading_cells..].iter().all(|c| c.ch.is_none()));
+        assert_eq!(cells[heading_cells + 2].c, '⋯');
+        // Wrapped hidden text counts every screen line it would take.
+        let d = doc(vec![
+            heading(1, "H", None),
+            para("alpha beta gamma delta"),
+            list(&["one", "two"], false),
+        ]);
+        let l = folded(&d, 11, &[0]);
+        // 2 wrapped lines + blank + 2 items + blank.
+        assert_eq!(line_text(&l.lines[0]), "■ H  ⋯ 6 li");
+        let wide = folded(&d, 40, &[0]);
+        assert_eq!(line_text(&wide.lines[0]), "■ H  ⋯ 5 lines");
+    }
+
+    #[test]
+    fn fold_suffix_is_dark_grey_with_colour_and_plain_without() {
+        let d = sectioned();
+        let mut o = opts();
+        o.folds.insert(0);
+        let plain = DocLayout::build(&d, 40, &o);
+        let last = plain.lines[0].spans.last().unwrap();
+        assert_eq!(last.content.as_ref(), "  ⋯ 6 lines");
+        assert_eq!(last.style, Style::default());
+        o.color = true;
+        let coloured = DocLayout::build(&d, 40, &o);
+        let last = coloured.lines[0].spans.last().unwrap();
+        assert_eq!(last.content.as_ref(), "  ⋯ 6 lines");
+        assert_eq!(last.style.fg, Some(Color::DarkGray));
+    }
+
+    #[test]
+    fn fold_suffix_is_cut_at_the_width() {
+        let d = sectioned();
+        for width in 6..20 {
+            let l = folded(&d, width, &[0]);
+            for v in &l.lines {
+                assert!(
+                    unicode_width::UnicodeWidthStr::width(line_text(v).as_str()) <= width as usize,
+                    "width {width}: {:?}",
+                    line_text(v)
+                );
+                assert!(v.cells.iter().all(|c| c.col + c.width as u16 <= width));
+            }
+        }
+        // At 12 columns "Background" and "background text" wrap: 8 lines.
+        let l = folded(&d, 12, &[0]);
+        assert_eq!(line_text(&l.lines[0]), "■ Intro  ⋯ 8");
+    }
+
+    #[test]
+    fn nested_closed_folds_hide_with_the_outer_one() {
+        let d = sectioned();
+        let outer = folded(&d, 40, &[0]);
+        let both = folded(&d, 40, &[0, 2]);
+        assert_eq!(texts(&outer), texts(&both));
+        assert!(both.blocks[2].hidden && both.blocks[3].hidden);
+        assert_eq!(both.blocks[3].lines, 0..0);
+    }
+
+    #[test]
+    fn closed_child_inside_open_parent() {
+        let d = sectioned();
+        let l = folded(&d, 40, &[2]);
+        assert_eq!(
+            texts(&l),
+            vec![
+                "■ Intro",
+                "",
+                "intro text",
+                "",
+                "  ▶ Background  ⋯ 2 lines",
+                "",
+                "■ Methods",
+                "",
+                "methods text",
+            ]
+        );
+        let hidden: Vec<bool> = l.blocks.iter().map(|b| b.hidden).collect();
+        assert_eq!(hidden, vec![false, false, false, true, false, false]);
+        assert_eq!(l.blocks[3].lines, 4..4);
+        let lines: Vec<usize> = l.headings.iter().map(|h| h.line).collect();
+        assert_eq!(lines, vec![0, 4, 6]);
+    }
+
+    #[test]
+    fn last_section_folds_to_the_end_without_trailing_blank() {
+        let d = sectioned();
+        let l = folded(&d, 40, &[4]);
+        assert_eq!(l.lines.len(), 9);
+        assert_eq!(line_text(&l.lines[8]), "■ Methods  ⋯ 2 lines");
+        assert_eq!(l.element_first_line[5], 8);
+        assert_eq!(l.blocks[5].lines, 8..8);
+    }
+
+    #[test]
+    fn closed_heading_with_nothing_to_hide_has_no_suffix() {
+        let d = doc(vec![heading(1, "A", None), heading(1, "B", None)]);
+        let l = folded(&d, 40, &[0]);
+        assert_eq!(texts(&l), vec!["■ A", "", "■ B"]);
+    }
+
+    #[test]
+    fn hidden_headings_and_figures_are_left_out() {
+        let d = doc(vec![
+            heading(1, "A", None),
+            figure("Fig. 1"),
+            heading(2, "A.1", None),
+            para("text"),
+            heading(1, "B", None),
+            figure("Fig. 2"),
+        ]);
+        let mut o = opts();
+        o.figure_rows.insert(1, 3);
+        o.figure_rows.insert(5, 2);
+        o.folds.insert(0);
+        let l = DocLayout::build(&d, 30, &o);
+        let titles: Vec<&str> = l.headings.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(titles, vec!["A", "B"]);
+        assert_eq!(l.headings[1].line, 2);
+        assert_eq!(l.figures.len(), 1);
+        assert_eq!(l.figures[0].element, 5);
+        assert_eq!(l.figures[0].first_line, 4);
+        assert!(matches!(
+            l.lines[4].kind,
+            LineKind::Figure { figure: 0, row: 0 }
+        ));
+        assert_eq!(l.heading_at(1).map(|h| h.title.as_str()), Some("A"));
+    }
+
+    #[test]
+    fn screen_pos_of_hidden_text_is_the_closed_heading() {
+        let d = sectioned();
+        let l = folded(&d, 40, &[0]);
+        let first_text = Pos { line: 0, col: 2 };
+        assert_eq!(l.screen_pos(TextPos { block: 3, ch: 5 }), first_text);
+        assert_eq!(l.screen_pos(TextPos { block: 1, ch: 0 }), first_text);
+        assert_eq!(l.screen_pos(TextPos { block: 2, ch: 3 }), first_text);
+        // Nested closed child of a closed parent: still the outer heading.
+        let both = folded(&d, 40, &[0, 2]);
+        assert_eq!(both.screen_pos(TextPos { block: 3, ch: 0 }), first_text);
+        // A closed child: its own heading's first text cell.
+        let child = folded(&d, 40, &[2]);
+        assert_eq!(
+            child.screen_pos(TextPos { block: 3, ch: 4 }),
+            Pos { line: 4, col: 4 }
+        );
+        // Visible text is unaffected.
+        assert_eq!(
+            l.screen_pos(TextPos { block: 5, ch: 3 }),
+            Pos { line: 4, col: 3 }
+        );
+    }
+
+    #[test]
+    fn element_first_line_of_hidden_elements_is_the_heading_line() {
+        let d = sectioned();
+        let l = folded(&d, 40, &[2]);
+        assert_eq!(l.element_first_line, vec![0, 2, 4, 4, 6, 8]);
+        let l = folded(&d, 40, &[0]);
+        assert_eq!(l.element_first_line, vec![0, 0, 0, 0, 2, 4]);
+    }
+
+    #[test]
+    fn text_pos_after_a_closed_heading_is_the_heading() {
+        let d = sectioned();
+        let l = folded(&d, 40, &[0]);
+        assert_eq!(l.text_pos(Pos { line: 1, col: 0 }).block, 0);
+        assert_eq!(l.text_pos(Pos { line: 0, col: 15 }).block, 0);
+    }
+
+    #[test]
+    fn search_finds_text_in_hidden_blocks() {
+        let d = sectioned();
+        let l = folded(&d, 40, &[0]);
+        let m = search(&l, &Query::new("background text"));
+        assert_eq!(
+            m,
+            vec![Match {
+                block: 3,
+                start: 0,
+                end: 15
+            }]
         );
     }
 }

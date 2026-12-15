@@ -5,7 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::*;
 use crate::layout::test_util::*;
 use crate::layout::{DocLayout, Pos, TextPos};
-use crate::vim::{Command, Motion, Scroll, TextObject, VisualKind, YankTarget};
+use crate::vim::{Command, Fold, Motion, Scroll, TextObject, VisualKind, YankTarget};
 
 /// `n` one-line paragraphs "line {i}": paragraph i is on line 2i.
 fn fixture(n: usize, width: u16, height: u16) -> (DocLayout, ReaderState) {
@@ -662,4 +662,325 @@ fn structural_labels_keep_visual_mode() {
     assert_eq!(r.cursor, Pos { line: 4, col: 0 });
     let text = yanked(r.apply(&l, yank(YankTarget::Selection)));
     assert_eq!(text, "one\n\ntwo\n\nt");
+}
+
+// --- Folds -----------------------------------------------------------------
+
+/// The reader plus the document, rebuilding the layout with the reader's folds
+/// after each command the way the app does when `refold` is set.
+struct Folding {
+    d: crate::document::Document,
+    l: DocLayout,
+    r: ReaderState,
+}
+
+impl Folding {
+    /// 0 "■ One", 2 "alpha", 4 "  ▶ Sub", 6 "beta", 8 "■ Two", 10 "gamma".
+    fn new() -> Self {
+        Self::of(doc(vec![
+            heading(1, "One", None),
+            para("alpha"),
+            heading(2, "Sub", None),
+            para("beta"),
+            heading(1, "Two", None),
+            para("gamma"),
+        ]))
+    }
+
+    fn of(d: crate::document::Document) -> Self {
+        let (l, r) = layout_of(d.clone(), 40, 10);
+        Self { d, l, r }
+    }
+
+    fn sync(&mut self) {
+        if self.r.refold {
+            self.r.refold = false;
+            let mut o = opts();
+            o.folds = self.r.folds.iter().copied().collect();
+            let new = DocLayout::build(&self.d, 40, &o);
+            self.r.refolded(&self.l, &new);
+            self.l = new;
+        }
+    }
+
+    fn cmd(&mut self, c: Command) -> Outcome {
+        let o = self.r.apply(&self.l, c);
+        self.sync();
+        o
+    }
+
+    fn fold(&mut self, f: Fold) -> Outcome {
+        self.cmd(Command::Fold(f))
+    }
+
+    fn at(&mut self, line: usize) {
+        self.cmd(mvn(Motion::FileEnd, line + 1));
+        assert_eq!(self.r.cursor.line, line);
+    }
+
+    fn closed(&self) -> Vec<usize> {
+        self.r.folds.iter().copied().collect()
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.l.lines.iter().map(line_text).collect()
+    }
+
+    fn cursor_text(&self) -> String {
+        line_text(&self.l.lines[self.r.cursor.line])
+    }
+}
+
+fn e490() -> Outcome {
+    Outcome::Message("E490: No fold found".into())
+}
+
+#[test]
+fn zc_from_the_body_closes_the_innermost_open_section() {
+    let mut f = Folding::new();
+    f.at(6); // "beta", inside Sub
+    assert_eq!(f.fold(Fold::Close), Outcome::None);
+    assert_eq!(f.closed(), vec![2]);
+    assert_eq!(f.r.cursor, Pos { line: 4, col: 4 });
+    assert_eq!(f.cursor_text(), "  ▶ Sub  ⋯ 2 lines");
+    // On the closed heading, zc closes the enclosing section.
+    f.fold(Fold::Close);
+    assert_eq!(f.closed(), vec![0, 2]);
+    assert_eq!(f.r.cursor, Pos { line: 0, col: 2 });
+    assert_eq!(f.cursor_text(), "■ One  ⋯ 6 lines");
+    // Nothing left to close around the cursor.
+    assert_eq!(f.fold(Fold::Close), e490());
+    assert_eq!(f.closed(), vec![0, 2]);
+
+    let mut f = Folding::new();
+    f.at(2); // "alpha", in One but not in Sub
+    f.fold(Fold::Close);
+    assert_eq!(f.closed(), vec![0]);
+    assert_eq!(
+        f.texts(),
+        vec!["■ One  ⋯ 6 lines", "", "■ Two", "", "gamma"]
+    );
+}
+
+#[test]
+fn zc_on_a_heading_line_closes_its_own_section() {
+    let mut f = Folding::new();
+    f.at(4);
+    f.fold(Fold::Close);
+    assert_eq!(f.closed(), vec![2]);
+    assert_eq!(f.r.cursor.line, 4);
+    let mut f = Folding::new();
+    f.at(9); // the blank line under "Two" belongs to Two
+    f.fold(Fold::Close);
+    assert_eq!(f.closed(), vec![4]);
+    assert_eq!(f.cursor_text(), "■ Two  ⋯ 2 lines");
+}
+
+#[test]
+fn zc_skips_a_heading_with_nothing_to_hide() {
+    let mut f = Folding::of(doc(vec![
+        heading(1, "One", None),
+        para("alpha"),
+        heading(2, "Empty", None),
+        heading(2, "Sub", None),
+        para("beta"),
+    ]));
+    f.at(4); // "  ▶ Empty"
+    f.fold(Fold::Close);
+    assert_eq!(f.closed(), vec![0]);
+}
+
+#[test]
+fn zo_opens_the_fold_under_the_cursor_and_keeps_nested_state() {
+    let mut f = Folding::new();
+    f.at(6);
+    f.fold(Fold::Close);
+    f.fold(Fold::Close);
+    assert_eq!(f.closed(), vec![0, 2]);
+    assert_eq!(f.fold(Fold::Open), Outcome::None);
+    assert_eq!(f.closed(), vec![2]);
+    assert_eq!(f.r.cursor.line, 0);
+    assert_eq!(line_text(&f.l.lines[4]), "  ▶ Sub  ⋯ 2 lines");
+    f.at(4);
+    f.fold(Fold::Open);
+    assert!(f.closed().is_empty());
+    assert_eq!(f.l.lines.len(), 11);
+    // Nothing closed: E490, and no relayout asked for.
+    assert_eq!(f.fold(Fold::Open), e490());
+    assert!(!f.r.refold);
+}
+
+#[test]
+fn za_toggles() {
+    let mut f = Folding::new();
+    f.at(2);
+    f.fold(Fold::Toggle);
+    assert_eq!(f.closed(), vec![0]);
+    assert_eq!(f.r.cursor.line, 0);
+    f.fold(Fold::Toggle);
+    assert!(f.closed().is_empty());
+    assert_eq!(f.r.cursor.line, 0);
+}
+
+#[test]
+fn recursive_folds_cover_nested_sections() {
+    let mut f = Folding::new();
+    f.at(2);
+    f.fold(Fold::CloseRecursive);
+    assert_eq!(f.closed(), vec![0, 2]);
+    f.fold(Fold::OpenRecursive);
+    assert!(f.closed().is_empty());
+    f.fold(Fold::ToggleRecursive);
+    assert_eq!(f.closed(), vec![0, 2]);
+    f.fold(Fold::ToggleRecursive);
+    assert!(f.closed().is_empty());
+    // zO on a closed child leaves its parent alone.
+    f.at(4);
+    f.fold(Fold::Close);
+    f.at(8);
+    f.fold(Fold::Close);
+    assert_eq!(f.closed(), vec![2, 4]);
+    f.at(4);
+    f.fold(Fold::OpenRecursive);
+    assert_eq!(f.closed(), vec![4]);
+}
+
+#[test]
+fn zm_closes_all_and_zr_opens_all() {
+    let mut f = Folding::new();
+    f.at(6);
+    f.fold(Fold::CloseAll);
+    assert_eq!(f.closed(), vec![0, 2, 4]);
+    assert_eq!(f.texts(), vec!["■ One  ⋯ 6 lines", "", "■ Two  ⋯ 2 lines"]);
+    assert_eq!(f.r.cursor.line, 0);
+    f.fold(Fold::OpenAll);
+    assert!(f.closed().is_empty());
+    assert_eq!(f.l.lines.len(), 11);
+}
+
+#[test]
+fn zm_and_zr_step_the_fold_level() {
+    let mut f = Folding::new();
+    f.fold(Fold::More); // level 2 -> 1
+    assert_eq!(f.closed(), vec![2]);
+    f.fold(Fold::More); // 1 -> 0
+    assert_eq!(f.closed(), vec![0, 2, 4]);
+    f.fold(Fold::More); // stays at 0
+    assert_eq!(f.closed(), vec![0, 2, 4]);
+    f.fold(Fold::Less); // 0 -> 1
+    assert_eq!(f.closed(), vec![2]);
+    f.fold(Fold::Less); // 1 -> 2
+    assert!(f.closed().is_empty());
+    f.fold(Fold::Less);
+    assert!(f.closed().is_empty());
+    // After a manual zc on a level-1 heading the level is 0.
+    f.at(2);
+    f.fold(Fold::Close);
+    assert_eq!(f.closed(), vec![0]);
+    f.fold(Fold::Less);
+    assert_eq!(f.closed(), vec![2]);
+}
+
+#[test]
+fn no_fold_before_the_first_heading() {
+    let mut f = Folding::of(doc(vec![para("front"), heading(1, "A", None), para("a")]));
+    assert_eq!(f.fold(Fold::Close), e490());
+    assert_eq!(f.fold(Fold::Open), e490());
+    assert_eq!(f.fold(Fold::Toggle), e490());
+    assert_eq!(f.fold(Fold::CloseRecursive), e490());
+    assert!(f.closed().is_empty());
+    assert_eq!(f.fold(Fold::CloseAll), Outcome::None);
+    assert_eq!(f.closed(), vec![1]);
+}
+
+#[test]
+fn search_next_into_a_closed_fold_opens_it() {
+    let mut f = Folding::new();
+    search(&mut f.r, &f.l, true, "beta");
+    f.sync();
+    assert_eq!(f.r.cursor, Pos { line: 6, col: 0 });
+    f.cmd(mv(Motion::FileStart));
+    f.fold(Fold::CloseAll);
+    assert_eq!(f.closed(), vec![0, 2, 4]);
+    let o = f.cmd(Command::SearchNext {
+        reverse: false,
+        count: None,
+    });
+    assert_eq!(o, Outcome::None);
+    // One and Sub hide "beta" and open; Two stays closed.
+    assert_eq!(f.closed(), vec![4]);
+    assert!(!f.r.refold);
+    assert_eq!(f.r.cursor, Pos { line: 6, col: 0 });
+    assert_eq!(f.cursor_text(), "beta");
+    assert!(f.r.top <= 6 && 6 < f.r.top + 10);
+    // The jump was recorded from the closed heading.
+    f.cmd(Command::JumpOlder { count: None });
+    assert_eq!(f.r.cursor, Pos { line: 0, col: 2 });
+}
+
+#[test]
+fn search_into_a_closed_fold_from_the_prompt_opens_it() {
+    let mut f = Folding::new();
+    f.at(2);
+    f.fold(Fold::Close);
+    search(&mut f.r, &f.l, true, "alpha");
+    assert!(f.r.refold);
+    f.sync();
+    assert!(f.closed().is_empty());
+    assert_eq!(f.r.cursor, Pos { line: 2, col: 0 });
+}
+
+#[test]
+fn mark_jump_into_a_closed_fold_opens_it() {
+    let mut f = Folding::new();
+    f.at(6);
+    f.cmd(mvn(Motion::Right, 2));
+    f.cmd(Command::SetMark('a'));
+    f.cmd(mv(Motion::FileStart));
+    f.fold(Fold::CloseAll);
+    f.cmd(Command::JumpMark {
+        mark: 'a',
+        exact: true,
+    });
+    assert_eq!(f.closed(), vec![4]);
+    assert_eq!(f.r.cursor, Pos { line: 6, col: 2 });
+    f.fold(Fold::CloseAll);
+    assert_eq!(f.r.cursor.line, 0);
+    f.cmd(Command::JumpMark {
+        mark: 'a',
+        exact: false,
+    });
+    assert_eq!(f.closed(), vec![4]);
+    assert_eq!(f.r.cursor, Pos { line: 6, col: 0 });
+}
+
+#[test]
+fn j_and_k_step_over_a_closed_fold() {
+    let mut f = Folding::new();
+    f.at(2);
+    f.fold(Fold::Close);
+    let mut lines = vec![];
+    for _ in 0..2 {
+        f.cmd(mv(Motion::Down));
+        lines.push(f.r.cursor.line);
+    }
+    assert_eq!(lines, vec![1, 2]);
+    assert_eq!(f.cursor_text(), "■ Two");
+    f.cmd(mvn(Motion::Up, 2));
+    assert_eq!(f.r.cursor.line, 0);
+}
+
+#[test]
+fn folding_keeps_the_cursor_row_on_screen() {
+    let mut els: Vec<_> = (0..20).map(|i| para(&format!("p{i}"))).collect();
+    els.push(heading(1, "H", None));
+    els.extend((0..10).map(|i| para(&format!("q{i}"))));
+    els.push(heading(1, "I", None));
+    let mut f = Folding::of(doc(els));
+    f.at(52); // q5
+    let row = f.r.cursor.line - f.r.top;
+    f.fold(Fold::Close);
+    assert_eq!(f.closed(), vec![20]);
+    assert_eq!(f.r.cursor.line, 40);
+    assert_eq!(f.r.cursor.line - f.r.top, row);
 }

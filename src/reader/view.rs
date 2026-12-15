@@ -1,12 +1,14 @@
 //! Reader state: cursor, viewport, mode, marks, jumps and search, and how
 //! each [`Command`] changes them.
 
+use std::collections::BTreeSet;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::labels::{self, LabelSession};
 use super::marks::{JumpList, Marks};
 use super::search::{Prompt, SearchState};
-use super::{select, text};
+use super::{fold, select, text};
 use crate::layout::{search, DocLayout, Pos, Query, TextPos};
 use crate::vim::{Command, FindKind, Motion, Scroll, TextObject, VisualKind, YankTarget};
 
@@ -63,6 +65,14 @@ pub struct ReaderState {
     pub highlight: bool,
     /// The label jump in progress, in `Mode::Label`.
     pub labels: Option<LabelSession>,
+    /// Element indices of closed headings (the layout's `folds`).
+    pub folds: BTreeSet<usize>,
+    /// `folds` changed: the app rebuilds the layout with them, then calls
+    /// [`ReaderState::refolded`]. The app clears the flag.
+    pub refold: bool,
+    /// Where to go once the layout shows the folds opened to reach it, and
+    /// whether to land on the first non-blank of its line (`'x`).
+    target: Option<(TextPos, bool)>,
     last_find: Option<(FindKind, char)>,
 }
 
@@ -83,6 +93,9 @@ impl ReaderState {
             },
             highlight: true,
             labels: None,
+            folds: BTreeSet::new(),
+            refold: false,
+            target: None,
             last_find: None,
         }
     }
@@ -146,10 +159,45 @@ impl ReaderState {
         self.clamp_view(new);
     }
 
-    /// Move to a source position, optionally recording a jump.
+    /// After the folds changed: keep the cursor's row on screen, then go to
+    /// the position that opened a fold, if any. The app calls it with the
+    /// layout built for the old folds and the one built for `folds`:
+    ///
+    /// ```ignore
+    /// if r.refold {
+    ///     r.refold = false;
+    ///     opts.folds = r.folds.iter().copied().collect();
+    ///     let new = DocLayout::build(&doc, width, &opts);
+    ///     r.refolded(&old, &new);
+    /// }
+    /// ```
+    // Called by the app once folds are wired in (part 2, task 6).
+    #[allow(dead_code)]
+    pub fn refolded(&mut self, old: &DocLayout, new: &DocLayout) {
+        self.relayout(old, new);
+        if let Some((t, line_start)) = self.target.take() {
+            self.goto_text(new, t, false);
+            if line_start {
+                self.cursor = first_non_blank(new, self.cursor.line);
+                self.want_col = self.cursor.col;
+            }
+            self.clamp_view(new);
+        }
+    }
+
+    /// Move to a source position, optionally recording a jump. A position in
+    /// a closed fold opens the folds hiding it: the cursor waits on the closed
+    /// heading until [`ReaderState::refolded`] moves it there.
     pub fn goto_text(&mut self, l: &DocLayout, t: TextPos, jump: bool) {
         if jump {
             self.record_jump(l);
+        }
+        if let Some(block) = l.blocks.get(t.block).filter(|b| b.hidden) {
+            for i in fold::containing(l, block.element) {
+                self.folds.remove(&l.sections[i].element);
+            }
+            self.refold = true;
+            self.target = Some((t, false));
         }
         self.cursor = l.screen_pos(t);
         self.want_col = self.cursor.col;
@@ -335,6 +383,9 @@ impl ReaderState {
                 if !exact {
                     self.cursor = first_non_blank(l, self.cursor.line);
                     self.want_col = self.cursor.col;
+                    if let Some((_, line_start)) = self.target.as_mut() {
+                        *line_start = true;
+                    }
                 }
                 Outcome::None
             }
@@ -365,8 +416,15 @@ impl ReaderState {
                 }
                 Outcome::None
             }
-            // Folds: part 2, task 2. Labels: part 2, task 4.
-            Command::Fold(_) | Command::Label { .. } => Outcome::None,
+            Command::Fold(f) => match fold::apply(l, &mut self.folds, self.cursor.line, f) {
+                Ok(()) => {
+                    self.refold = true;
+                    Outcome::None
+                }
+                Err(e) => Outcome::Message(e),
+            },
+            // Labels: part 2, task 4.
+            Command::Label { .. } => Outcome::None,
             Command::Quit
             | Command::ToggleHelp
             | Command::ToggleOutline

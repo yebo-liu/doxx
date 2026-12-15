@@ -19,12 +19,38 @@ pub(super) fn build(doc: &Document, width: u16, opts: &LayoutOptions) -> DocLayo
         opts,
         out: DocLayout {
             width,
+            sections: sections(doc),
             ..DocLayout::default()
         },
     };
+    let mut next_section = 0;
+    let mut fold: Option<Hidden> = None;
     for (index, element) in doc.elements.iter().enumerate() {
+        if let Some(f) = fold.take_if(|f| index >= f.end) {
+            b.hide(f);
+        }
         b.out.element_first_line.push(b.out.lines.len());
+        let block = b.out.blocks.len();
         b.element(index, element);
+        if matches!(element, DocumentElement::Heading { .. }) {
+            let section = &mut b.out.sections[next_section];
+            next_section += 1;
+            section.block = block;
+            if fold.is_none() && opts.folds.contains(&index) {
+                fold = Some(Hidden {
+                    element: index,
+                    end: section.end,
+                    heading: block,
+                    lines: b.out.lines.len(),
+                    blocks: b.out.blocks.len(),
+                    headings: b.out.headings.len(),
+                    figures: b.out.figures.len(),
+                });
+            }
+        }
+    }
+    if let Some(f) = fold {
+        b.hide(f);
     }
     // The separator after the last element would make G land on nothing.
     let out = &mut b.out;
@@ -38,6 +64,42 @@ pub(super) fn build(doc: &Document, width: u16, opts: &LayoutOptions) -> DocLayo
     b.out
 }
 
+/// Every heading's section, with `block` left at 0 for the builder to fill.
+fn sections(doc: &Document) -> Vec<Section> {
+    let mut out: Vec<Section> = Vec::new();
+    // Sections still open, by index into `out`; their levels increase.
+    let mut open: Vec<usize> = Vec::new();
+    for (index, element) in doc.elements.iter().enumerate() {
+        let DocumentElement::Heading { level, .. } = element else {
+            continue;
+        };
+        while let Some(i) = open.pop_if(|&mut i| out[i].level >= *level) {
+            out[i].end = index;
+        }
+        open.push(out.len());
+        out.push(Section {
+            element: index,
+            level: *level,
+            end: doc.elements.len(),
+            block: 0,
+        });
+    }
+    out
+}
+
+/// A closed heading whose section is being laid out, to be hidden once its
+/// last element is done. The counts are the output lengths just after the
+/// heading (and its separator) were laid out.
+struct Hidden {
+    element: usize,
+    end: usize,
+    heading: usize,
+    lines: usize,
+    blocks: usize,
+    headings: usize,
+    figures: usize,
+}
+
 struct Builder<'a> {
     width: u16,
     color: bool,
@@ -46,6 +108,34 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    /// Drop the lines laid out for a closed section's body. Its blocks stay
+    /// (same index and text) with an empty line range at the heading, and the
+    /// heading's last line gets `  ⋯ N lines`.
+    fn hide(&mut self, f: Hidden) {
+        let removed = self.out.lines.len() - f.lines;
+        self.out.lines.truncate(f.lines);
+        self.out.headings.truncate(f.headings);
+        self.out.figures.truncate(f.figures);
+        let heading = self.out.blocks[f.heading].lines.clone();
+        for block in &mut self.out.blocks[f.blocks..] {
+            block.hidden = true;
+            block.lines = heading.start..heading.start;
+        }
+        for line in &mut self.out.element_first_line[f.element + 1..f.end] {
+            *line = heading.start;
+        }
+        if removed == 0 {
+            return;
+        }
+        let unit = if removed == 1 { "line" } else { "lines" };
+        let suffix = format!("  ⋯ {removed} {unit}");
+        let style = self.style(Color::DarkGray);
+        let width = self.width;
+        if let Some(v) = self.out.lines.get_mut(heading.end.saturating_sub(1)) {
+            append(v, &suffix, style, width);
+        }
+    }
+
     fn style(&self, color: Color) -> Style {
         if self.color {
             Style::default().fg(color)
@@ -370,6 +460,38 @@ impl Builder<'_> {
         self.push(lb, LineKind::Text, Some(block));
         self.end_block(block);
         self.blank();
+    }
+}
+
+/// Append decoration (cells without source) to a finished line, with the
+/// [`LineBuilder`] rules: graphemes past `limit` columns are dropped and
+/// trailing spaces get no cells.
+fn append(v: &mut VLine, text: &str, style: Style, limit: u16) {
+    let mut col: u16 = v
+        .spans
+        .iter()
+        .flat_map(|s| s.content.graphemes(true))
+        .map(|g| g.width().min(u8::MAX as usize) as u16)
+        .sum();
+    for g in text.graphemes(true) {
+        let width = g.width().min(u8::MAX as usize) as u16;
+        if col + width > limit {
+            continue;
+        }
+        v.cells.push(Cell {
+            col,
+            width: width as u8,
+            ch: None,
+            c: g.chars().next().unwrap_or(' '),
+        });
+        col += width;
+        match v.spans.last_mut() {
+            Some(last) if last.style == style => last.content.to_mut().push_str(g),
+            _ => v.spans.push(Span::styled(g.to_string(), style)),
+        }
+    }
+    while matches!(v.cells.last(), Some(c) if c.ch.is_none() && c.c == ' ') {
+        v.cells.pop();
     }
 }
 
