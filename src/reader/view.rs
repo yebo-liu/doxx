@@ -1,0 +1,831 @@
+//! Reader state: cursor, viewport, mode, marks, jumps and search, and how
+//! each [`Command`] changes them.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::marks::{JumpList, Marks};
+use super::search::{Prompt, SearchState};
+use super::{select, text};
+use crate::layout::{search, DocLayout, Pos, Query, TextPos};
+use crate::vim::{Command, FindKind, Motion, Scroll, TextObject, VisualKind, YankTarget};
+
+/// `want_col` value that keeps the cursor at the end of each line (after `$`).
+const END_COL: u16 = u16::MAX;
+
+/// What the screen has to do after a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    None,
+    Quit,
+    /// Copy this text to the clipboard.
+    Yank(String),
+    Message(String),
+    OpenOutline,
+    ToggleHelp,
+    CopyDocument,
+    /// A page move from `from_top`: animate it if smooth scrolling is on.
+    Animate {
+        from_top: usize,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Visual {
+        kind: VisualKind,
+        anchor: Pos,
+    },
+    /// Typing a search (`/` or `?`).
+    Prompt,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReaderState {
+    pub cursor: Pos,
+    /// Column `j`/`k` aim for.
+    pub want_col: u16,
+    /// First visible line.
+    pub top: usize,
+    /// Visible text rows.
+    pub height: u16,
+    pub scrolloff: u16,
+    pub mode: Mode,
+    pub marks: Marks,
+    pub jumps: JumpList,
+    pub search: SearchState,
+    /// Search matches are highlighted.
+    pub highlight: bool,
+    last_find: Option<(FindKind, char)>,
+}
+
+impl ReaderState {
+    pub fn new(scrolloff: u16) -> Self {
+        Self {
+            cursor: Pos::default(),
+            want_col: 0,
+            top: 0,
+            height: 1,
+            scrolloff,
+            mode: Mode::Normal,
+            marks: Marks::default(),
+            jumps: JumpList::default(),
+            search: SearchState {
+                forward: true,
+                ..SearchState::default()
+            },
+            highlight: true,
+            last_find: None,
+        }
+    }
+
+    /// Scrolloff in use: never more than half the window.
+    fn so(&self) -> usize {
+        (self.scrolloff as usize).min((self.height as usize).saturating_sub(1) / 2)
+    }
+
+    pub fn set_height(&mut self, l: &DocLayout, height: u16) {
+        self.height = height.max(1);
+        self.clamp_view(l);
+    }
+
+    /// The current selection, ordered, while in visual mode.
+    pub fn selection(&self) -> Option<(Pos, Pos, VisualKind)> {
+        match self.mode {
+            Mode::Visual { kind, anchor } => {
+                let (a, b) = if anchor <= self.cursor {
+                    (anchor, self.cursor)
+                } else {
+                    (self.cursor, anchor)
+                };
+                Some((a, b, kind))
+            }
+            _ => None,
+        }
+    }
+
+    /// Index of the search match under the cursor.
+    pub fn current_match(&self, l: &DocLayout) -> Option<usize> {
+        self.search.current_at(l.text_pos(self.cursor))
+    }
+
+    /// Keep the cursor's source position (and its row on screen) across a
+    /// relayout for a new width.
+    pub fn relayout(&mut self, old: &DocLayout, new: &DocLayout) {
+        let row = self.cursor.line.saturating_sub(self.top);
+        let map = |p: Pos| new.screen_pos(old.text_pos(p));
+        self.cursor = map(self.cursor);
+        if let Mode::Visual { kind, anchor } = self.mode {
+            self.mode = Mode::Visual {
+                kind,
+                anchor: map(anchor),
+            };
+        }
+        if let Some(p) = self.search.prompt.as_mut() {
+            p.origin = new.screen_pos(old.text_pos(p.origin));
+            p.origin_top = p.origin.line.saturating_sub(row);
+        }
+        if self.want_col != END_COL {
+            self.want_col = self.cursor.col;
+        }
+        self.top = self.cursor.line.saturating_sub(row);
+        self.clamp_view(new);
+    }
+
+    /// Move to a source position, optionally recording a jump.
+    pub fn goto_text(&mut self, l: &DocLayout, t: TextPos, jump: bool) {
+        if jump {
+            self.record_jump(l);
+        }
+        self.cursor = l.screen_pos(t);
+        self.want_col = self.cursor.col;
+        self.clamp_view(l);
+    }
+
+    /// Jump to a heading line and show it at the top (outline selection).
+    pub fn goto_heading(&mut self, l: &DocLayout, line: usize) {
+        self.record_jump(l);
+        self.cursor = first_non_blank(l, line);
+        self.want_col = self.cursor.col;
+        self.top = line.saturating_sub(self.so());
+        self.clamp_view(l);
+    }
+
+    fn record_jump(&mut self, l: &DocLayout) {
+        let here = l.text_pos(self.cursor);
+        self.marks.last_jump = Some(here);
+        self.jumps.push(here);
+    }
+
+    /// Lines the cursor covers: a figure counts from the cursor to its last row.
+    fn extent(&self, l: &DocLayout) -> (usize, usize) {
+        let line = self.cursor.line;
+        match l.figure_at(line) {
+            Some((_, f)) => (line, f.first_line + f.rows as usize - 1),
+            None => (line, line),
+        }
+    }
+
+    /// Scroll so the cursor is visible with `scrolloff` lines around it.
+    fn clamp_view(&mut self, l: &DocLayout) {
+        if l.is_empty() {
+            self.top = 0;
+            return;
+        }
+        let so = self.so();
+        let h = self.height as usize;
+        let (c0, c1) = self.extent(l);
+        if c0 < self.top + so {
+            self.top = c0.saturating_sub(so);
+        } else {
+            let need = (c1 + so).min(l.last_line());
+            if need >= self.top + h {
+                self.top = (need + 1 - h).min(c0.saturating_sub(so));
+            }
+        }
+        self.top = self.top.min(l.last_line());
+    }
+
+    /// After the view scrolled, bring the cursor back inside it.
+    fn follow_cursor(&mut self, l: &DocLayout) {
+        let (lo, hi) = self.cursor_band(l);
+        if self.cursor.line < lo {
+            self.cursor = l.snap(lo, self.want_col);
+        } else if self.cursor.line > hi {
+            self.cursor = l.snap(hi, self.want_col);
+        }
+    }
+
+    /// Lines the cursor may sit on without scrolling.
+    fn cursor_band(&self, l: &DocLayout) -> (usize, usize) {
+        let so = self.so();
+        let last = l.last_line();
+        let bottom = (self.top + self.height as usize - 1).min(last);
+        let lo = if self.top == 0 { 0 } else { self.top + so };
+        let hi = if bottom == last {
+            last
+        } else {
+            bottom.saturating_sub(so)
+        };
+        (lo.min(hi), hi)
+    }
+
+    /// Apply one command.
+    pub fn apply(&mut self, l: &DocLayout, cmd: Command) -> Outcome {
+        match cmd {
+            Command::Quit => return Outcome::Quit,
+            Command::ToggleHelp => return Outcome::ToggleHelp,
+            Command::ToggleOutline => return Outcome::OpenOutline,
+            Command::CopyDocument => return Outcome::CopyDocument,
+            _ if l.is_empty() => return Outcome::None,
+            _ => {}
+        }
+        match cmd {
+            Command::Move { motion, count } => self.do_move(l, motion, count),
+            Command::Scroll { scroll, count } => self.do_scroll(l, scroll, count),
+            Command::Yank { target, count } => self.yank(l, target, count),
+            Command::SelectObject(obj) => self.select_object(l, obj),
+            Command::Visual(kind) => {
+                self.mode = match self.mode {
+                    Mode::Visual { kind: k, .. } if k == kind => Mode::Normal,
+                    Mode::Visual { anchor, .. } => Mode::Visual { kind, anchor },
+                    _ => Mode::Visual {
+                        kind,
+                        anchor: self.cursor,
+                    },
+                };
+                Outcome::None
+            }
+            Command::SwapVisualEnds => {
+                if let Mode::Visual { kind, anchor } = self.mode {
+                    self.mode = Mode::Visual {
+                        kind,
+                        anchor: self.cursor,
+                    };
+                    self.cursor = anchor;
+                    self.want_col = anchor.col;
+                    self.clamp_view(l);
+                }
+                Outcome::None
+            }
+            Command::StartSearch { forward } => {
+                self.search.prompt = Some(Prompt {
+                    text: String::new(),
+                    forward,
+                    origin: self.cursor,
+                    origin_top: self.top,
+                    origin_want: self.want_col,
+                    saved: (self.search.query.clone(), self.search.matches.clone()),
+                    hist: None,
+                });
+                self.mode = Mode::Prompt;
+                Outcome::None
+            }
+            Command::SearchNext { reverse, count } => {
+                if self.search.query.is_none() {
+                    return Outcome::Message("No previous search".into());
+                }
+                let forward = self.search.forward != reverse;
+                self.search_step(l, forward, count.unwrap_or(1))
+            }
+            Command::SearchWord { forward, count } => {
+                let Some(word) = text::word_under(l, self.cursor) else {
+                    return Outcome::Message("No word under cursor".into());
+                };
+                let mut q = Query::word(&word);
+                q.case_sensitive = false;
+                self.search.push_history(&word);
+                self.search.set_query(l, q);
+                self.search.forward = forward;
+                self.search_step(l, forward, count.unwrap_or(1))
+            }
+            Command::SetMark(c) => {
+                self.marks.set(c, l.text_pos(self.cursor));
+                Outcome::None
+            }
+            Command::JumpMark { mark, exact } => {
+                let Some(t) = self.marks.get(mark) else {
+                    return Outcome::Message(format!("Mark not set: {mark}"));
+                };
+                self.goto_text(l, t, true);
+                if !exact {
+                    self.cursor = first_non_blank(l, self.cursor.line);
+                    self.want_col = self.cursor.col;
+                }
+                Outcome::None
+            }
+            Command::JumpOlder { count } => {
+                let here = l.text_pos(self.cursor);
+                match self.jumps.older(here, count.unwrap_or(1)) {
+                    Some(t) => self.goto_text(l, t, false),
+                    None => return Outcome::Message("Already at oldest position".into()),
+                }
+                Outcome::None
+            }
+            Command::JumpNewer { count } => {
+                match self.jumps.newer(count.unwrap_or(1)) {
+                    Some(t) => self.goto_text(l, t, false),
+                    None => return Outcome::Message("Already at newest position".into()),
+                }
+                Outcome::None
+            }
+            Command::ClearHighlight => {
+                self.highlight = !self.highlight;
+                Outcome::None
+            }
+            Command::Escape => {
+                if matches!(self.mode, Mode::Visual { .. }) {
+                    self.mode = Mode::Normal;
+                } else {
+                    self.highlight = false;
+                }
+                Outcome::None
+            }
+            Command::Quit
+            | Command::ToggleHelp
+            | Command::ToggleOutline
+            | Command::CopyDocument => Outcome::None,
+        }
+    }
+
+    fn do_move(&mut self, l: &DocLayout, motion: Motion, count: Option<usize>) -> Outcome {
+        let from = self.cursor;
+        let Some(target) = self.motion_target(l, motion, count) else {
+            return Outcome::None;
+        };
+        if is_jump(motion) && target != from {
+            self.record_jump(l);
+        }
+        self.cursor = target;
+        match motion {
+            Motion::Up | Motion::Down => {}
+            Motion::LineEnd => self.want_col = END_COL,
+            _ => self.want_col = target.col,
+        }
+        self.clamp_view(l);
+        Outcome::None
+    }
+
+    /// Where a motion leads from the cursor, without moving it.
+    fn motion_target(
+        &mut self,
+        l: &DocLayout,
+        motion: Motion,
+        count: Option<usize>,
+    ) -> Option<Pos> {
+        let n = count.unwrap_or(1).max(1);
+        let from = self.cursor;
+        let last = l.last_line();
+        let pos = match motion {
+            Motion::Left | Motion::Right => {
+                let cells = &l.lines[from.line].cells;
+                let i = l.cell_index(from)?;
+                let j = if motion == Motion::Left {
+                    i.saturating_sub(n)
+                } else {
+                    (i + n).min(cells.len() - 1)
+                };
+                Pos {
+                    line: from.line,
+                    col: cells[j].col,
+                }
+            }
+            Motion::Down => {
+                let mut line = from.line;
+                for _ in 0..n {
+                    line = line_down(l, line);
+                }
+                l.snap(line, self.want_col)
+            }
+            Motion::Up => {
+                let mut line = from.line;
+                for _ in 0..n {
+                    line = line_up(l, line);
+                }
+                l.snap(line, self.want_col)
+            }
+            Motion::LineStart => l.snap(from.line, 0),
+            Motion::FirstNonBlank => first_non_blank(l, from.line),
+            Motion::LineEnd => {
+                let mut line = from.line;
+                for _ in 1..n {
+                    line = line_down(l, line);
+                }
+                l.snap(line, END_COL)
+            }
+            Motion::WordFwd { big } => text::word_fwd(l, from, big, n),
+            Motion::WordBack { big } => text::word_back(l, from, big, n),
+            Motion::WordEnd { big } => text::word_end(l, from, big, n),
+            Motion::WordEndBack { big } => text::word_end_back(l, from, big, n),
+            Motion::Find { kind, c } => {
+                self.last_find = Some((kind, c));
+                text::find_char(l, from, kind, c, n, false)?
+            }
+            Motion::RepeatFind { reverse } => {
+                let (kind, c) = self.last_find?;
+                let kind = if reverse { kind.reversed() } else { kind };
+                text::find_char(l, from, kind, c, n, true)?
+            }
+            Motion::SentenceFwd => text::sentence_fwd(l, from, n),
+            Motion::SentenceBack => text::sentence_back(l, from, n),
+            Motion::ParaFwd => text::para_fwd(l, from, n),
+            Motion::ParaBack => text::para_back(l, from, n),
+            Motion::SectionFwd => text::section_fwd(l, from, n),
+            Motion::SectionBack => text::section_back(l, from, n),
+            Motion::FileStart => first_non_blank(l, stop_line(l, count.map_or(0, |c| c - 1))),
+            Motion::FileEnd => first_non_blank(l, stop_line(l, count.map_or(last, |c| c - 1))),
+            Motion::Percent => {
+                let pct = count?.min(100);
+                let line = (pct * l.lines.len()).div_ceil(100).saturating_sub(1);
+                first_non_blank(l, stop_line(l, line))
+            }
+            Motion::WindowTop | Motion::WindowMiddle | Motion::WindowBottom => {
+                let so = self.so();
+                let bottom = (self.top + self.height as usize - 1).min(last);
+                let line = match motion {
+                    Motion::WindowTop => {
+                        let lo = if self.top == 0 { 0 } else { self.top + so };
+                        (self.top + n - 1).max(lo).min(bottom)
+                    }
+                    Motion::WindowBottom => {
+                        let hi = if bottom == last {
+                            last
+                        } else {
+                            bottom.saturating_sub(so)
+                        };
+                        bottom.saturating_sub(n - 1).min(hi).max(self.top)
+                    }
+                    _ => (self.top + bottom) / 2,
+                };
+                first_non_blank(l, stop_line(l, line))
+            }
+        };
+        Some(pos)
+    }
+
+    fn do_scroll(&mut self, l: &DocLayout, scroll: Scroll, count: Option<usize>) -> Outcome {
+        let n = count.unwrap_or(1).max(1);
+        let h = self.height as usize;
+        let last = l.last_line();
+        // Top that puts the last line at the bottom of the window.
+        let full = l.lines.len().saturating_sub(h);
+        let from_top = self.top;
+        match scroll {
+            Scroll::LineDown => {
+                self.top = (self.top + n).min(last);
+                self.follow_cursor(l);
+            }
+            Scroll::LineUp => {
+                self.top = self.top.saturating_sub(n);
+                self.follow_cursor(l);
+            }
+            Scroll::HalfDown | Scroll::HalfUp => {
+                let amount = count.unwrap_or((h / 2).max(1));
+                let line = if scroll == Scroll::HalfDown {
+                    if self.top < full {
+                        self.top = (self.top + amount).min(full);
+                    }
+                    (self.cursor.line + amount).min(last)
+                } else {
+                    self.top = self.top.saturating_sub(amount);
+                    self.cursor.line.saturating_sub(amount)
+                };
+                self.cursor = l.snap(line, self.want_col);
+                self.follow_cursor(l);
+            }
+            Scroll::PageDown => {
+                if self.top < full {
+                    self.top = (self.top + h.saturating_sub(2).max(1) * n).min(full);
+                    let (lo, _) = self.cursor_band(l);
+                    self.cursor = l.snap(lo, self.want_col);
+                } else {
+                    self.cursor = l.snap(last, self.want_col);
+                }
+            }
+            Scroll::PageUp => {
+                if self.top > 0 {
+                    self.top = self.top.saturating_sub(h.saturating_sub(2).max(1) * n);
+                    let (_, hi) = self.cursor_band(l);
+                    self.cursor = l.snap(hi, self.want_col);
+                } else {
+                    self.cursor = l.snap(0, self.want_col);
+                }
+            }
+            Scroll::CursorCenter => self.top = self.cursor.line.saturating_sub(h / 2),
+            Scroll::CursorTop => self.top = self.cursor.line.saturating_sub(self.so()),
+            Scroll::CursorBottom => {
+                self.top = (self.cursor.line + self.so() + 1).saturating_sub(h);
+            }
+        }
+        self.top = self.top.min(last);
+        let paging = matches!(
+            scroll,
+            Scroll::HalfDown | Scroll::HalfUp | Scroll::PageDown | Scroll::PageUp
+        );
+        if paging && self.top != from_top {
+            Outcome::Animate { from_top }
+        } else {
+            Outcome::None
+        }
+    }
+
+    fn yank(&mut self, l: &DocLayout, target: YankTarget, count: Option<usize>) -> Outcome {
+        let n = count.unwrap_or(1).max(1);
+        let range = match target {
+            YankTarget::Selection => match self.mode {
+                Mode::Visual { kind, anchor } => {
+                    let r = select::visual_range(l, anchor, self.cursor, kind);
+                    let start = anchor.min(self.cursor);
+                    self.mode = Mode::Normal;
+                    self.cursor = start;
+                    self.want_col = start.col;
+                    self.clamp_view(l);
+                    r
+                }
+                _ => None,
+            },
+            YankTarget::Line => {
+                let mut last = self.cursor.line;
+                for _ in 1..n {
+                    last = line_down(l, last);
+                }
+                select::line_range(l, self.cursor.line, last)
+            }
+            YankTarget::Object(obj) => select::object_range(l, l.text_pos(self.cursor), obj),
+            YankTarget::Motion(motion) => {
+                let saved_find = self.last_find;
+                let target = self.motion_target(l, motion, count);
+                if !matches!(motion, Motion::Find { .. }) {
+                    self.last_find = saved_find;
+                }
+                let target = match target {
+                    Some(t) => t,
+                    None => return Outcome::None,
+                };
+                let from = self.cursor;
+                if linewise(motion) {
+                    select::line_range(l, from.line.min(target.line), from.line.max(target.line))
+                } else {
+                    let (a, b) = if target < from {
+                        (target, from)
+                    } else {
+                        (from, target)
+                    };
+                    let ta = l.text_pos(a);
+                    let mut tb = l.text_pos(b);
+                    if !inclusive(motion) {
+                        tb = select::before(l, tb);
+                    }
+                    if target < from {
+                        self.cursor = target;
+                        self.want_col = target.col;
+                    }
+                    (ta <= tb).then_some((ta, tb))
+                }
+            }
+        };
+        let text = range
+            .map(|(a, b)| select::text(l, a, b))
+            .unwrap_or_default();
+        if text.is_empty() {
+            Outcome::None
+        } else {
+            Outcome::Yank(text)
+        }
+    }
+
+    fn select_object(&mut self, l: &DocLayout, obj: TextObject) -> Outcome {
+        let Some((a, b)) = select::object_range(l, l.text_pos(self.cursor), obj) else {
+            return Outcome::None;
+        };
+        let kind = match self.mode {
+            Mode::Visual { kind, .. } => kind,
+            _ => VisualKind::Char,
+        };
+        self.mode = Mode::Visual {
+            kind,
+            anchor: l.screen_pos(a),
+        };
+        self.cursor = l.screen_pos(b);
+        self.want_col = self.cursor.col;
+        self.clamp_view(l);
+        Outcome::None
+    }
+
+    /// Move `n` matches forward or backward from the cursor.
+    fn search_step(&mut self, l: &DocLayout, forward: bool, n: usize) -> Outcome {
+        let Some(q) = self.search.query.clone() else {
+            return Outcome::None;
+        };
+        if self.search.matches.is_empty() {
+            return Outcome::Message(format!("Pattern not found: {}", q.text));
+        }
+        let mut from = l.text_pos(self.cursor);
+        if !forward {
+            // Inside a match, `N`/`#` go to the one before it, not to its start.
+            if let Some(i) = self.search.current_at(from) {
+                from.ch = self.search.matches[i].start;
+            }
+        }
+        let mut wrapped = false;
+        let mut target = None;
+        for _ in 0..n.max(1) {
+            let Some((i, w)) = self.search.find(from, forward) else {
+                break;
+            };
+            wrapped |= w;
+            let m = self.search.matches[i];
+            from = TextPos {
+                block: m.block,
+                ch: m.start,
+            };
+            target = Some(from);
+        }
+        let Some(t) = target else {
+            return Outcome::None;
+        };
+        self.highlight = true;
+        self.goto_text(l, t, true);
+        if wrapped {
+            Outcome::Message(if forward {
+                "search hit BOTTOM, continuing at TOP".into()
+            } else {
+                "search hit TOP, continuing at BOTTOM".into()
+            })
+        } else {
+            Outcome::None
+        }
+    }
+
+    /// A key while the search prompt is open.
+    pub fn prompt_key(&mut self, l: &DocLayout, key: KeyEvent) -> Outcome {
+        let Some(mut p) = self.search.prompt.take() else {
+            self.mode = Mode::Normal;
+            return Outcome::None;
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => return self.cancel_prompt(p),
+            KeyCode::Char('c') if ctrl => return self.cancel_prompt(p),
+            KeyCode::Enter => return self.accept_prompt(l, p),
+            KeyCode::Backspace if p.text.is_empty() => return self.cancel_prompt(p),
+            KeyCode::Backspace => {
+                p.text.pop();
+            }
+            KeyCode::Char('u') if ctrl => p.text.clear(),
+            KeyCode::Char('w') if ctrl => {
+                let trimmed = p.text.trim_end().len();
+                p.text.truncate(trimmed);
+                let cut = p.text.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+                p.text.truncate(cut);
+            }
+            KeyCode::Up | KeyCode::Down => {
+                let h = &self.search.history;
+                if h.is_empty() {
+                    self.search.prompt = Some(p);
+                    return Outcome::None;
+                }
+                let idx = match (key.code, p.hist) {
+                    (KeyCode::Up, None) => Some(h.len() - 1),
+                    (KeyCode::Up, Some(i)) => Some(i.saturating_sub(1)),
+                    (KeyCode::Down, Some(i)) if i + 1 < h.len() => Some(i + 1),
+                    _ => None,
+                };
+                p.hist = idx;
+                p.text = idx.map(|i| h[i].clone()).unwrap_or_default();
+            }
+            KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                p.text.push(c);
+            }
+            _ => {
+                self.search.prompt = Some(p);
+                return Outcome::None;
+            }
+        }
+        self.incremental(l, &p);
+        self.search.prompt = Some(p);
+        Outcome::None
+    }
+
+    /// Show the first match of the text typed so far.
+    fn incremental(&mut self, l: &DocLayout, p: &Prompt) {
+        self.cursor = p.origin;
+        self.top = p.origin_top;
+        self.want_col = p.origin_want;
+        if p.text.is_empty() {
+            self.search.matches.clear();
+            return;
+        }
+        let q = Query::new(&p.text);
+        self.search.matches = search(l, &q);
+        self.highlight = true;
+        if let Some((i, _)) = self.search.find(l.text_pos(p.origin), p.forward) {
+            let m = self.search.matches[i];
+            self.cursor = l.screen_pos(TextPos {
+                block: m.block,
+                ch: m.start,
+            });
+            self.clamp_view(l);
+        }
+    }
+
+    fn cancel_prompt(&mut self, p: Prompt) -> Outcome {
+        self.cursor = p.origin;
+        self.top = p.origin_top;
+        self.want_col = p.origin_want;
+        self.search.query = p.saved.0;
+        self.search.matches = p.saved.1;
+        self.mode = Mode::Normal;
+        Outcome::None
+    }
+
+    fn accept_prompt(&mut self, l: &DocLayout, p: Prompt) -> Outcome {
+        let text = if p.text.is_empty() {
+            match self.search.history.last() {
+                Some(h) => h.clone(),
+                None => return self.cancel_prompt(p),
+            }
+        } else {
+            p.text.clone()
+        };
+        self.cursor = p.origin;
+        self.top = p.origin_top;
+        self.want_col = p.origin_want;
+        self.mode = Mode::Normal;
+        self.search.push_history(&text);
+        self.search.set_query(l, Query::new(&text));
+        self.search.forward = p.forward;
+        self.search_step(l, p.forward, 1)
+    }
+}
+
+/// Motions that record a jump (vim's jump-motions).
+fn is_jump(m: Motion) -> bool {
+    matches!(
+        m,
+        Motion::FileStart
+            | Motion::FileEnd
+            | Motion::Percent
+            | Motion::SentenceFwd
+            | Motion::SentenceBack
+            | Motion::ParaFwd
+            | Motion::ParaBack
+            | Motion::SectionFwd
+            | Motion::SectionBack
+            | Motion::WindowTop
+            | Motion::WindowMiddle
+            | Motion::WindowBottom
+    )
+}
+
+/// Motions a yank covers whole lines for.
+fn linewise(m: Motion) -> bool {
+    matches!(
+        m,
+        Motion::Up
+            | Motion::Down
+            | Motion::FileStart
+            | Motion::FileEnd
+            | Motion::Percent
+            | Motion::WindowTop
+            | Motion::WindowMiddle
+            | Motion::WindowBottom
+            | Motion::SectionFwd
+            | Motion::SectionBack
+    )
+}
+
+/// Motions whose target char is part of a yank.
+fn inclusive(m: Motion) -> bool {
+    matches!(
+        m,
+        Motion::WordEnd { .. }
+            | Motion::WordEndBack { .. }
+            | Motion::Find { .. }
+            | Motion::RepeatFind { .. }
+            | Motion::LineEnd
+    )
+}
+
+/// The next cursor stop below `line`: a figure is one stop.
+fn line_down(l: &DocLayout, line: usize) -> usize {
+    match l.figure_at(line) {
+        Some((_, f)) => (f.first_line + f.rows as usize).min(l.last_line()),
+        None => (line + 1).min(l.last_line()),
+    }
+}
+
+/// The next cursor stop above `line`: the top row of a figure.
+fn line_up(l: &DocLayout, line: usize) -> usize {
+    if let Some((_, f)) = l.figure_at(line) {
+        if line > f.first_line {
+            return f.first_line;
+        }
+    }
+    let above = line.saturating_sub(1);
+    match l.figure_at(above) {
+        Some((_, f)) => f.first_line,
+        None => above,
+    }
+}
+
+/// A valid stop for a jump to `line`: the top row of a figure.
+fn stop_line(l: &DocLayout, line: usize) -> usize {
+    let line = line.min(l.last_line());
+    match l.figure_at(line) {
+        Some((_, f)) => f.first_line,
+        None => line,
+    }
+}
+
+/// First non-blank cell of `line`.
+fn first_non_blank(l: &DocLayout, line: usize) -> Pos {
+    let line = line.min(l.last_line());
+    let col = l.lines[line]
+        .cells
+        .iter()
+        .find(|c| !c.c.is_whitespace())
+        .or(l.lines[line].cells.first())
+        .map_or(0, |c| c.col);
+    Pos { line, col }
+}

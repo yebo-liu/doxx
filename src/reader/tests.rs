@@ -1,0 +1,569 @@
+//! Reader behaviour on synthetic documents.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::*;
+use crate::layout::test_util::*;
+use crate::layout::{DocLayout, Pos, TextPos};
+use crate::vim::{Command, Motion, Scroll, TextObject, VisualKind, YankTarget};
+
+/// `n` one-line paragraphs "line {i}": paragraph i is on line 2i.
+fn fixture(n: usize, width: u16, height: u16) -> (DocLayout, ReaderState) {
+    let d = doc((0..n).map(|i| para(&format!("line {i}"))).collect());
+    layout_of(d, width, height)
+}
+
+fn layout_of(d: crate::document::Document, width: u16, height: u16) -> (DocLayout, ReaderState) {
+    let l = DocLayout::build(&d, width, &opts());
+    let mut r = ReaderState::new(3);
+    r.set_height(&l, height);
+    (l, r)
+}
+
+fn mv(motion: Motion) -> Command {
+    Command::Move {
+        motion,
+        count: None,
+    }
+}
+
+fn mvn(motion: Motion, n: usize) -> Command {
+    Command::Move {
+        motion,
+        count: Some(n),
+    }
+}
+
+fn sc(scroll: Scroll, count: Option<usize>) -> Command {
+    Command::Scroll { scroll, count }
+}
+
+fn yank(target: YankTarget) -> Command {
+    Command::Yank {
+        target,
+        count: None,
+    }
+}
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn search(r: &mut ReaderState, l: &DocLayout, forward: bool, text: &str) -> Outcome {
+    r.apply(l, Command::StartSearch { forward });
+    for c in text.chars() {
+        r.prompt_key(l, key(KeyCode::Char(c)));
+    }
+    r.prompt_key(l, key(KeyCode::Enter))
+}
+
+fn yanked(o: Outcome) -> String {
+    match o {
+        Outcome::Yank(s) => s,
+        other => panic!("expected a yank, got {other:?}"),
+    }
+}
+
+#[test]
+fn j_moves_and_keeps_scrolloff() {
+    let (l, mut r) = fixture(50, 40, 10);
+    for _ in 0..7 {
+        r.apply(&l, mv(Motion::Down));
+    }
+    assert_eq!(r.cursor.line, 7);
+    assert_eq!(r.top, 1);
+}
+
+#[test]
+fn ctrl_e_keeps_cursor_on_screen() {
+    let (l, mut r) = fixture(50, 40, 10);
+    r.apply(&l, sc(Scroll::LineDown, Some(5)));
+    assert_eq!(r.top, 5);
+    assert_eq!(r.cursor.line, 8);
+    r.apply(&l, sc(Scroll::LineUp, Some(5)));
+    assert_eq!(r.top, 0);
+    assert_eq!(r.cursor.line, 6);
+}
+
+#[test]
+fn half_page_moves_view_and_cursor() {
+    let (l, mut r) = fixture(50, 40, 10);
+    let o = r.apply(&l, sc(Scroll::HalfDown, None));
+    assert_eq!((r.top, r.cursor.line), (5, 8));
+    assert_eq!(o, Outcome::Animate { from_top: 0 });
+    r.apply(&l, sc(Scroll::HalfUp, None));
+    assert_eq!((r.top, r.cursor.line), (0, 3));
+}
+
+#[test]
+fn page_down_and_up() {
+    let (l, mut r) = fixture(50, 40, 10);
+    r.apply(&l, sc(Scroll::PageDown, None));
+    assert_eq!(r.top, 8);
+    assert_eq!(r.cursor.line, 11);
+    r.apply(&l, sc(Scroll::PageUp, None));
+    assert_eq!(r.top, 0);
+    assert_eq!(r.cursor.line, 6);
+}
+
+#[test]
+fn g_and_gg_and_percent() {
+    let (l, mut r) = fixture(50, 40, 10);
+    r.apply(&l, mv(Motion::FileEnd));
+    assert_eq!(r.cursor.line, l.lines.len() - 1);
+    r.apply(&l, mvn(Motion::FileEnd, 5));
+    assert_eq!(r.cursor.line, 4);
+    r.apply(&l, mvn(Motion::Percent, 50));
+    assert_eq!(r.cursor.line, (l.lines.len() * 50).div_ceil(100) - 1);
+    r.apply(&l, mv(Motion::FileStart));
+    assert_eq!(r.cursor.line, 0);
+}
+
+#[test]
+fn h_m_l_respect_scrolloff() {
+    let (l, mut r) = fixture(50, 40, 10);
+    r.apply(&l, sc(Scroll::LineDown, Some(10)));
+    r.apply(&l, mv(Motion::WindowTop));
+    assert_eq!(r.cursor.line, 13);
+    r.apply(&l, mv(Motion::WindowBottom));
+    assert_eq!(r.cursor.line, 16);
+    r.apply(&l, mv(Motion::WindowMiddle));
+    assert_eq!(r.cursor.line, 14);
+}
+
+#[test]
+fn zt_zz_zb() {
+    let (l, mut r) = fixture(50, 40, 10);
+    r.apply(&l, mvn(Motion::FileEnd, 30));
+    r.apply(&l, sc(Scroll::CursorTop, None));
+    assert_eq!(r.top, 29 - 3);
+    r.apply(&l, sc(Scroll::CursorCenter, None));
+    assert_eq!(r.top, 29 - 5);
+    r.apply(&l, sc(Scroll::CursorBottom, None));
+    assert_eq!(r.top, 29 + 3 + 1 - 10);
+}
+
+#[test]
+fn j_k_keep_wanted_column_and_dollar_sticks() {
+    let (l, mut r) = layout_of(
+        doc(vec![
+            para("long line here"),
+            para("ab"),
+            para("long line here"),
+        ]),
+        40,
+        20,
+    );
+    r.apply(&l, mvn(Motion::Right, 4));
+    r.apply(&l, mvn(Motion::Down, 2));
+    assert_eq!(r.cursor, Pos { line: 2, col: 1 });
+    r.apply(&l, mvn(Motion::Down, 2));
+    assert_eq!(r.cursor, Pos { line: 4, col: 4 });
+    r.apply(&l, mv(Motion::LineEnd));
+    assert_eq!(r.cursor.col, 13);
+    r.apply(&l, mvn(Motion::Up, 2));
+    assert_eq!(r.cursor, Pos { line: 2, col: 1 });
+    r.apply(&l, mvn(Motion::Up, 2));
+    assert_eq!(r.cursor, Pos { line: 0, col: 13 });
+}
+
+#[test]
+fn figure_is_one_stop_for_j_and_k() {
+    let d = doc(vec![para("a"), figure("Fig. 1"), para("b")]);
+    let mut o = opts();
+    o.figure_rows.insert(1, 4);
+    let l = DocLayout::build(&d, 30, &o);
+    let mut r = ReaderState::new(3);
+    r.set_height(&l, 20);
+    let mut lines = vec![];
+    for _ in 0..4 {
+        r.apply(&l, mv(Motion::Down));
+        lines.push(r.cursor.line);
+    }
+    assert_eq!(lines, vec![1, 2, 6, 7]);
+    r.apply(&l, mvn(Motion::Up, 2));
+    assert_eq!(r.cursor.line, 2);
+}
+
+#[test]
+fn cursor_on_figure_shows_whole_figure() {
+    let mut els = vec![];
+    for i in 0..10 {
+        els.push(para(&format!("p{i}")));
+    }
+    els.push(figure("Fig"));
+    els.push(para("after"));
+    let d = doc(els);
+    let mut o = opts();
+    o.figure_rows.insert(10, 6);
+    let l = DocLayout::build(&d, 30, &o);
+    let mut r = ReaderState::new(1);
+    r.set_height(&l, 10);
+    r.apply(&l, mvn(Motion::Down, 20)); // onto the figure's first row (line 20)
+    assert_eq!(r.cursor.line, 20);
+    assert!(
+        r.top + 10 > 25,
+        "figure rows 20..=25 visible, top = {}",
+        r.top
+    );
+}
+
+#[test]
+fn mark_and_return() {
+    let (l, mut r) = fixture(50, 40, 10);
+    r.apply(&l, mvn(Motion::FileEnd, 11));
+    r.apply(&l, Command::SetMark('a'));
+    r.apply(&l, mv(Motion::FileEnd));
+    r.apply(
+        &l,
+        Command::JumpMark {
+            mark: 'a',
+            exact: false,
+        },
+    );
+    assert_eq!(r.cursor.line, 10);
+    r.apply(
+        &l,
+        Command::JumpMark {
+            mark: '`',
+            exact: true,
+        },
+    );
+    assert_eq!(r.cursor.line, l.text_pos_line_of_last_block());
+    let o = r.apply(
+        &l,
+        Command::JumpMark {
+            mark: 'z',
+            exact: false,
+        },
+    );
+    assert!(matches!(o, Outcome::Message(_)));
+}
+
+trait LastBlockLine {
+    fn text_pos_line_of_last_block(&self) -> usize;
+}
+
+impl LastBlockLine for DocLayout {
+    /// The last line maps to the end of the last block (a blank line has no text).
+    fn text_pos_line_of_last_block(&self) -> usize {
+        self.screen_pos(self.text_pos(Pos {
+            line: self.last_line(),
+            col: 0,
+        }))
+        .line
+    }
+}
+
+#[test]
+fn jumplist_ctrl_o_ctrl_i() {
+    let (l, mut r) = fixture(50, 40, 10);
+    let last = l.text_pos_line_of_last_block();
+    r.apply(&l, mv(Motion::FileEnd));
+    r.apply(&l, mv(Motion::FileStart));
+    r.apply(&l, mvn(Motion::FileEnd, 21)); // line 20
+    let mut seen = vec![];
+    for cmd in [
+        Command::JumpOlder { count: None },
+        Command::JumpOlder { count: None },
+        Command::JumpNewer { count: None },
+        Command::JumpNewer { count: None },
+    ] {
+        r.apply(&l, cmd);
+        seen.push(r.cursor.line);
+    }
+    assert_eq!(seen, vec![0, last, 0, 20]);
+    let o = r.apply(&l, Command::JumpNewer { count: None });
+    assert!(matches!(o, Outcome::Message(_)));
+}
+
+#[test]
+fn jump_truncates_forward_list() {
+    let (l, mut r) = fixture(50, 40, 10);
+    r.apply(&l, mv(Motion::FileEnd));
+    r.apply(&l, Command::JumpOlder { count: None });
+    assert_eq!(r.cursor.line, 0);
+    r.apply(&l, mvn(Motion::FileEnd, 10));
+    let o = r.apply(&l, Command::JumpNewer { count: None });
+    assert!(matches!(o, Outcome::Message(_)));
+    assert_eq!(r.cursor.line, 9);
+}
+
+#[test]
+fn search_prompt_incremental_and_cancel() {
+    let (l, mut r) = fixture(50, 40, 10);
+    r.apply(&l, Command::StartSearch { forward: true });
+    assert_eq!(r.mode, Mode::Prompt);
+    for c in "line 30".chars() {
+        r.prompt_key(&l, key(KeyCode::Char(c)));
+    }
+    assert_eq!(r.cursor.line, 60);
+    assert!(r.top <= 60 && 60 < r.top + 10);
+    r.prompt_key(&l, key(KeyCode::Esc));
+    assert_eq!(r.mode, Mode::Normal);
+    assert_eq!((r.cursor.line, r.top), (0, 0));
+    assert!(r.search.matches.is_empty());
+}
+
+#[test]
+fn search_accept_n_and_wrap() {
+    let (l, mut r) = fixture(12, 40, 10);
+    search(&mut r, &l, true, "line 1");
+    assert_eq!(r.cursor.line, 2);
+    assert_eq!(r.search.matches.len(), 3);
+    let mut seen = vec![];
+    let mut last = Outcome::None;
+    for _ in 0..3 {
+        last = r.apply(
+            &l,
+            Command::SearchNext {
+                reverse: false,
+                count: None,
+            },
+        );
+        seen.push(r.cursor.line);
+    }
+    assert_eq!(seen, vec![20, 22, 2]);
+    assert!(matches!(last, Outcome::Message(ref m) if m.contains("BOTTOM")));
+    // The jump back works: Ctrl-o returns to before the search.
+    r.apply(&l, Command::JumpOlder { count: None });
+    assert_eq!(r.cursor.line, 22);
+}
+
+#[test]
+fn search_not_found_and_empty_history() {
+    let (l, mut r) = fixture(5, 40, 10);
+    let o = search(&mut r, &l, true, "zebra");
+    assert!(matches!(o, Outcome::Message(ref m) if m.contains("not found")));
+    assert_eq!(r.cursor.line, 0);
+    let o = r.apply(
+        &l,
+        Command::SearchNext {
+            reverse: false,
+            count: None,
+        },
+    );
+    assert!(matches!(o, Outcome::Message(_)));
+}
+
+#[test]
+fn backward_search_and_capital_n() {
+    let (l, mut r) = fixture(12, 40, 10);
+    r.apply(&l, mvn(Motion::FileEnd, 21)); // line 20: "line 10"
+    search(&mut r, &l, false, "line 1");
+    assert_eq!(r.cursor.line, 2);
+    r.apply(
+        &l,
+        Command::SearchNext {
+            reverse: true,
+            count: None,
+        },
+    );
+    assert_eq!(r.cursor.line, 20);
+}
+
+#[test]
+fn star_and_hash_search_the_word_under_cursor() {
+    let (l, mut r) = layout_of(doc(vec![para("pole poles pole")]), 40, 10);
+    r.apply(
+        &l,
+        Command::SearchWord {
+            forward: true,
+            count: None,
+        },
+    );
+    assert_eq!(r.cursor, Pos { line: 0, col: 11 });
+    assert_eq!(r.search.matches.len(), 2);
+    r.apply(
+        &l,
+        Command::SearchWord {
+            forward: false,
+            count: None,
+        },
+    );
+    assert_eq!(r.cursor, Pos { line: 0, col: 0 });
+}
+
+#[test]
+fn history_recall_with_up() {
+    let (l, mut r) = fixture(5, 40, 10);
+    search(&mut r, &l, true, "line 1");
+    search(&mut r, &l, true, "line 2");
+    r.apply(&l, Command::StartSearch { forward: true });
+    r.prompt_key(&l, key(KeyCode::Up));
+    assert_eq!(r.search.prompt.as_ref().unwrap().text, "line 2");
+    r.prompt_key(&l, key(KeyCode::Up));
+    assert_eq!(r.search.prompt.as_ref().unwrap().text, "line 1");
+    r.prompt_key(&l, key(KeyCode::Down));
+    assert_eq!(r.search.prompt.as_ref().unwrap().text, "line 2");
+}
+
+fn wrapped_para() -> (DocLayout, ReaderState) {
+    // "alpha beta " / "gamma delta"
+    layout_of(doc(vec![para("alpha beta gamma delta")]), 11, 10)
+}
+
+#[test]
+fn visual_char_yank_joins_wrapped_lines() {
+    let (l, mut r) = wrapped_para();
+    r.apply(&l, Command::Visual(VisualKind::Char));
+    r.apply(&l, mv(Motion::Down));
+    r.apply(&l, mv(Motion::WordEnd { big: false }));
+    assert_eq!(r.selection().map(|s| s.1), Some(Pos { line: 1, col: 4 }));
+    let o = r.apply(&l, yank(YankTarget::Selection));
+    assert_eq!(yanked(o), "alpha beta gamma");
+    assert_eq!(r.mode, Mode::Normal);
+    assert_eq!(r.cursor, Pos { line: 0, col: 0 });
+}
+
+#[test]
+fn visual_line_yank_spans_blocks() {
+    let (l, mut r) = fixture(3, 40, 10);
+    r.apply(&l, Command::Visual(VisualKind::Line));
+    r.apply(&l, mvn(Motion::Down, 2));
+    let o = r.apply(&l, yank(YankTarget::Selection));
+    assert_eq!(yanked(o), "line 0\n\nline 1");
+}
+
+#[test]
+fn yank_paragraph_word_and_sentence_objects() {
+    let (l, mut r) = wrapped_para();
+    r.apply(&l, mv(Motion::Down));
+    let o = r.apply(
+        &l,
+        yank(YankTarget::Object(TextObject::Paragraph { around: false })),
+    );
+    assert_eq!(yanked(o), "alpha beta gamma delta");
+
+    let (l, mut r) = layout_of(doc(vec![para("alpha beta gamma")]), 40, 10);
+    r.apply(&l, mvn(Motion::Right, 7));
+    let iw = r.apply(
+        &l,
+        yank(YankTarget::Object(TextObject::Word {
+            around: false,
+            big: false,
+        })),
+    );
+    assert_eq!(yanked(iw), "beta");
+    let aw = r.apply(
+        &l,
+        yank(YankTarget::Object(TextObject::Word {
+            around: true,
+            big: false,
+        })),
+    );
+    assert_eq!(yanked(aw), "beta ");
+
+    let (l, mut r) = layout_of(doc(vec![para("One. Two two. Three.")]), 40, 10);
+    r.apply(&l, mvn(Motion::Right, 5));
+    let is = r.apply(
+        &l,
+        yank(YankTarget::Object(TextObject::Sentence { around: false })),
+    );
+    assert_eq!(yanked(is), "Two two.");
+}
+
+#[test]
+fn yank_with_motions_and_yy() {
+    let (l, mut r) = wrapped_para();
+    let o = r.apply(
+        &l,
+        Command::Yank {
+            target: YankTarget::Motion(Motion::WordFwd { big: false }),
+            count: Some(2),
+        },
+    );
+    assert_eq!(yanked(o), "alpha beta ");
+    let o = r.apply(&l, yank(YankTarget::Motion(Motion::WordEnd { big: false })));
+    assert_eq!(yanked(o), "alpha");
+    let o = r.apply(&l, yank(YankTarget::Line));
+    assert_eq!(yanked(o), "alpha beta ");
+    assert_eq!(r.cursor, Pos { line: 0, col: 0 });
+}
+
+#[test]
+fn select_object_enters_visual() {
+    let (l, mut r) = layout_of(doc(vec![para("alpha beta gamma")]), 40, 10);
+    r.apply(&l, mvn(Motion::Right, 7));
+    r.apply(
+        &l,
+        Command::SelectObject(TextObject::Word {
+            around: false,
+            big: false,
+        }),
+    );
+    assert_eq!(
+        r.selection(),
+        Some((
+            Pos { line: 0, col: 6 },
+            Pos { line: 0, col: 9 },
+            VisualKind::Char
+        ))
+    );
+}
+
+#[test]
+fn escape_and_swap_in_visual() {
+    let (l, mut r) = layout_of(doc(vec![para("alpha beta gamma")]), 40, 10);
+    r.apply(&l, Command::Visual(VisualKind::Char));
+    r.apply(&l, mv(Motion::WordFwd { big: false }));
+    r.apply(&l, Command::SwapVisualEnds);
+    assert_eq!(r.cursor, Pos { line: 0, col: 0 });
+    r.apply(&l, Command::Escape);
+    assert_eq!(r.mode, Mode::Normal);
+    r.apply(&l, Command::Visual(VisualKind::Line));
+    r.apply(&l, Command::Visual(VisualKind::Line));
+    assert_eq!(r.mode, Mode::Normal);
+}
+
+#[test]
+fn relayout_keeps_the_cursor_on_its_text() {
+    let d = doc(vec![para(
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu",
+    )]);
+    let narrow = DocLayout::build(&d, 12, &opts());
+    let wide = DocLayout::build(&d, 40, &opts());
+    let mut r = ReaderState::new(3);
+    r.set_height(&narrow, 10);
+    r.apply(&narrow, mvn(Motion::Down, 3));
+    let before = narrow.text_pos(r.cursor);
+    r.relayout(&narrow, &wide);
+    assert_eq!(wide.text_pos(r.cursor), before);
+}
+
+#[test]
+fn goto_heading_shows_it_at_the_top() {
+    let mut els = vec![];
+    for i in 0..30 {
+        els.push(para(&format!("p{i}")));
+    }
+    els.push(heading(1, "Results", None));
+    let (l, mut r) = layout_of(doc(els), 40, 10);
+    let line = l.headings[0].line;
+    r.goto_heading(&l, line);
+    assert_eq!(r.cursor.line, line);
+    assert_eq!(r.top, line - 3);
+    r.apply(&l, Command::JumpOlder { count: None });
+    assert_eq!(r.cursor.line, 0);
+}
+
+#[test]
+fn empty_document_is_safe() {
+    let l = DocLayout::default();
+    let mut r = ReaderState::new(3);
+    r.set_height(&l, 10);
+    for cmd in [
+        mv(Motion::Down),
+        mv(Motion::FileEnd),
+        sc(Scroll::PageDown, None),
+        yank(YankTarget::Line),
+        Command::SearchWord {
+            forward: true,
+            count: None,
+        },
+    ] {
+        assert_eq!(r.apply(&l, cmd), Outcome::None);
+    }
+    assert_eq!(r.apply(&l, Command::Quit), Outcome::Quit);
+    let _ = TextPos::default();
+}

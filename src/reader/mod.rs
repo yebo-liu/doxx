@@ -1,1 +1,16 @@
+//! Reader state and motions: the cursor and viewport over a [`DocLayout`],
+//! marks, jumps, search and selection. Commands from the vim parser (or the
+//! legacy keymaps) are applied with [`ReaderState::apply`].
+//!
+//! [`DocLayout`]: crate::layout::DocLayout
+
+pub mod marks;
+pub mod search;
+mod select;
 pub mod text;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+pub use view::{Mode, Outcome, ReaderState};
