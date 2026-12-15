@@ -216,6 +216,12 @@ impl CiteState {
         if text.is_empty() {
             return;
         }
+        // EndNote keeps database links such as `<Go to ISI>://…` among the
+        // URLs; only web addresses are worth opening.
+        let web = text.starts_with("http://") || text.starts_with("https://");
+        if matches!(field, EnField::Url) && !web {
+            return;
+        }
         let item = &mut self.item;
         let slot = match field {
             EnField::Author => {
@@ -487,7 +493,7 @@ fn strip_tags(s: &str) -> String {
 mod tests {
     use super::*;
 
-    const ENDNOTE: &str = r#"<EndNote><Cite><Author>Smith</Author><Year>2019</Year><RecNum>12</RecNum><DisplayText><style face="superscript">1, 2</style></DisplayText><record><rec-number>12</rec-number><foreign-keys><key app="EN" db-id="abc123" timestamp="0">12</key></foreign-keys><ref-type name="Journal Article">17</ref-type><contributors><authors><author><style face="normal" font="default" size="100%">Smith, J. A.</style></author><author>O&apos;Brien, K.</author></authors></contributors><titles><title><style face="normal" font="default" size="100%">Rocks &amp; </style><style face="italic" font="default" size="100%">minerals</style></title><secondary-title>Journal of Rocks</secondary-title><alt-title>J Rocks</alt-title></titles><periodical><full-title>J. Rocks</full-title></periodical><alt-periodical><full-title>Alt</full-title></alt-periodical><pages>1-10</pages><volume>5</volume><number>2</number><dates><year><style face="normal" font="default" size="100%">2019</style></year><pub-dates><date>Feb</date></pub-dates></dates><urls><related-urls><url><style face="underline" font="default" size="100%">https://example.org/a</style></url><url>https://example.org/b</url></related-urls></urls><electronic-resource-num> 10.1000/xyz
+    const ENDNOTE: &str = r#"<EndNote><Cite><Author>Smith</Author><Year>2019</Year><RecNum>12</RecNum><DisplayText><style face="superscript">1, 2</style></DisplayText><record><rec-number>12</rec-number><foreign-keys><key app="EN" db-id="abc123" timestamp="0">12</key></foreign-keys><ref-type name="Journal Article">17</ref-type><contributors><authors><author><style face="normal" font="default" size="100%">Smith, J. A.</style></author><author>O&apos;Brien, K.</author></authors></contributors><titles><title><style face="normal" font="default" size="100%">Rocks &amp; </style><style face="italic" font="default" size="100%">minerals</style></title><secondary-title>Journal of Rocks</secondary-title><alt-title>J Rocks</alt-title></titles><periodical><full-title>J. Rocks</full-title></periodical><alt-periodical><full-title>Alt</full-title></alt-periodical><pages>1-10</pages><volume>5</volume><number>2</number><dates><year><style face="normal" font="default" size="100%">2019</style></year><pub-dates><date>Feb</date></pub-dates></dates><urls><related-urls><url><style face="underline" font="default" size="100%">https://example.org/a</style></url><url>&lt;Go to ISI&gt;://000075666800047</url><url>https://example.org/b</url></related-urls></urls><electronic-resource-num> 10.1000/xyz
 </electronic-resource-num></record></Cite><Cite><Author>Jones</Author><Year>2001</Year><RecNum>40</RecNum><DisplayText>second</DisplayText><record><rec-number>40</rec-number><ref-type name="Book">6</ref-type><contributors><authors><author>Jones, B.</author></authors></contributors><titles><title>A book</title></titles><periodical><full-title>Fallback Journal</full-title></periodical></record></Cite></EndNote>"#;
 
     #[test]
