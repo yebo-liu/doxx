@@ -1,10 +1,12 @@
-# doxx: read Word documents like code
+# doxx
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-%232196F3.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-%23D34516.svg?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Fork of bgreenwell/doxx](https://img.shields.io/badge/fork%20of-bgreenwell%2Fdoxx-%232B579A?style=for-the-badge)](https://github.com/bgreenwell/doxx)
 
-> Vim and Zotero for `.docx` in the terminal: folds, jumps, marks and a `Space` menu, with tracked changes, comments and citations that lead to your reference list and your Zotero library.
+> **For people who want to read Word documents in the terminal.**
+
+Vim and Zotero for `.docx`: folds, jumps, marks and a `Space` menu, with tracked changes, comments and citations that lead to your reference list and your Zotero library.
 
 This is a fork of [bgreenwell/doxx](https://github.com/bgreenwell/doxx), the terminal viewer for Word documents. Upstream doxx shows a document; this fork makes it a place to *read* one, the way you read code in Vim. It was built for reading and reviewing scientific manuscripts, but it works for any Word file.
 
