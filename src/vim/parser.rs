@@ -509,6 +509,7 @@ fn leader(group: Option<char>, c: char) -> Option<Action> {
         (Some('u'), 'S') => run(L::Toggle(UiToggle::SmoothScroll)),
         (Some('u'), 'k') => run(L::Toggle(UiToggle::WhichKey)),
         (Some('u'), 'h') => run(L::Toggle(UiToggle::Highlight)),
+        (Some('u'), 'b') => run(L::Toggle(UiToggle::Background)),
         (Some('u'), 'r') => Cmd(Command::Escape),
 
         (Some('y'), 'y') => Cmd(Command::Yank {

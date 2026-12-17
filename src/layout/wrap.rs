@@ -45,7 +45,12 @@ pub fn run_style(f: &TextFormatting, color: bool) -> Style {
 /// struck through, and with colour: insertions green, deletions red,
 /// commented text on a dim yellow background, links blue and underlined,
 /// citations cyan, note references yellow.
-pub fn review_style(mut style: Style, meta: &RunMeta, color: bool) -> Style {
+pub fn review_style(
+    mut style: Style,
+    meta: &RunMeta,
+    color: bool,
+    background: crate::theme::Background,
+) -> Style {
     if let Some(rev) = &meta.change {
         let (m, c) = match rev.kind {
             RevisionKind::Insert => (Modifier::UNDERLINED, Color::Green),
@@ -71,7 +76,7 @@ pub fn review_style(mut style: Style, meta: &RunMeta, color: bool) -> Style {
         }
     }
     if color && !meta.comments.is_empty() {
-        style = style.bg(Color::Rgb(72, 62, 18));
+        style = style.bg(background.comment());
     }
     style
 }
@@ -83,11 +88,20 @@ pub fn hex_to_color(hex: &str) -> Option<Color> {
 }
 
 /// Split runs into graphemes, numbering source chars from 0.
-pub fn graphemes(runs: &[FormattedRun], color: bool) -> Vec<Grapheme<'_>> {
+pub fn graphemes(
+    runs: &[FormattedRun],
+    color: bool,
+    background: crate::theme::Background,
+) -> Vec<Grapheme<'_>> {
     let mut out = Vec::new();
     let mut ch = 0;
     for run in runs {
-        let style = review_style(run_style(&run.formatting, color), &run.meta, color);
+        let style = review_style(
+            run_style(&run.formatting, color),
+            &run.meta,
+            color,
+            background,
+        );
         for g in run.text.graphemes(true) {
             out.push(Grapheme {
                 s: g,

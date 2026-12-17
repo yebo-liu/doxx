@@ -34,9 +34,10 @@ pub struct ReaderView<'a> {
     pub selection: Option<(Pos, Pos, VisualKind)>,
     /// Jump labels: the key drawn at a screen position.
     pub labels: &'a [(Pos, char)],
+    /// Dark or light terminal, for the fill behind search matches.
+    pub background: crate::theme::Background,
 }
 
-const MATCH: Style = Style::new().bg(Color::Indexed(240));
 const CURRENT: Style = Style::new().bg(Color::Yellow).fg(Color::Black);
 const SELECTED: Style = Style::new().add_modifier(Modifier::REVERSED);
 const LABEL: Style = Style::new()
@@ -85,7 +86,7 @@ impl ReaderView<'_> {
                 let style = if Some(lo + i) == self.current {
                     CURRENT
                 } else {
-                    MATCH
+                    self.background.search_match()
                 };
                 for cell in &v.cells {
                     if cell.ch.is_some_and(|c| m.start <= c && c < m.end) {
@@ -177,6 +178,7 @@ mod tests {
             current: None,
             selection: None,
             labels: &[],
+            background: Default::default(),
         };
         view.render(area, &mut buf);
         assert_eq!(row(&buf, 0), "two");
@@ -198,6 +200,7 @@ mod tests {
             current: Some(1),
             selection: None,
             labels: &[],
+            background: Default::default(),
         };
         view.render(area, &mut buf);
         assert_eq!(buf[(0, 0)].bg, Color::Indexed(240));
@@ -223,6 +226,7 @@ mod tests {
                 VisualKind::Char,
             )),
             labels: &[],
+            background: Default::default(),
         };
         view.render(area, &mut buf);
         let reversed: Vec<bool> = (0..6)
@@ -246,6 +250,7 @@ mod tests {
             current: None,
             selection: None,
             labels: &[],
+            background: Default::default(),
         };
         let slots = view.render(area, &mut buf);
         assert_eq!(
@@ -279,6 +284,7 @@ mod tests {
             current: None,
             selection: None,
             labels: &labels,
+            background: Default::default(),
         };
         view.render(area, &mut buf);
         assert_eq!(row(&buf, 0), "asc d 图");

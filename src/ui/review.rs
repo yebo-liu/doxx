@@ -1120,11 +1120,7 @@ impl App {
             return;
         }
         let items: Vec<ListItem> = list.into_iter().map(|e| ListItem::new(e.lines)).collect();
-        let highlight = if s.focused {
-            Style::default().bg(Color::Rgb(40, 50, 70))
-        } else {
-            Style::default().bg(Color::Rgb(35, 35, 35))
-        };
+        let highlight = self.background.selection(s.focused);
         let widget = List::new(items)
             .highlight_style(highlight)
             .highlight_symbol("▸")

@@ -89,6 +89,7 @@ pub const OPTIONS: &[OptionSpec] = &[
     opt("whichkey", "wk", OptKind::Bool),
     opt("foldlevel", "fdl", OptKind::Number),
     opt("review", "rv", OptKind::Text),
+    opt("background", "bg", OptKind::Text),
 ];
 
 const fn opt(name: &'static str, short: &'static str, kind: OptKind) -> OptionSpec {
@@ -550,6 +551,7 @@ mod tests {
                 ("whichkey", "wk", OptKind::Bool),
                 ("foldlevel", "fdl", OptKind::Number),
                 ("review", "rv", OptKind::Text),
+                ("background", "bg", OptKind::Text),
             ]
         );
         for o in OPTIONS {
@@ -698,6 +700,7 @@ mod tests {
         assert_eq!(
             complete("set "),
             lines(&[
+                "set background",
                 "set color",
                 "set foldlevel",
                 "set images",

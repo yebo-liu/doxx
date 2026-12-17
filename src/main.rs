@@ -17,6 +17,7 @@ mod layout;
 mod reader;
 mod state;
 pub mod terminal_image;
+mod theme;
 mod ui;
 mod vim;
 mod widgets;

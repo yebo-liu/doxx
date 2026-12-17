@@ -364,11 +364,19 @@ def main():
         p.add_argument('--' + flag, type=kind, default=default, help=text)
     p.add_argument('--cursor', choices=('block', 'bar', 'none'), default='block')
     p.add_argument('--dump', action='store_true', help='print the final screen as text')
+    p.add_argument('--light', action='store_true', help='a light terminal (Solarized-like beige)')
     argv = sys.argv[1:]
     if '--args' in argv[:-1]:  # let --args take a value that starts with '-'
         i = argv.index('--args')
         argv[i:i + 2] = ['--args=' + argv[i + 1]]
     a = p.parse_args(argv)
+    if a.light:
+        global BG, FG, CURSOR, ANSI, ANSI_BG
+        BG, FG, CURSOR = 'eee8d5', '3b3b3b', '3b3b3b'
+        ANSI = ['073642', 'c8312d', '5f8700', 'a07a00', '2a6fc0', 'b02f7a', '1f8a85', 'eee8d5',
+                '7b6a4f', 'cb4b16', '6a7f00', 'b58900', '268bd2', '6c71c4', '2aa198', 'fdf6e3']
+        ANSI_BG = {}
+        a.min_contrast = 0
 
     screen = run(a)
     if a.dump:

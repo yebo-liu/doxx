@@ -233,6 +233,16 @@ impl App {
                 self.message = Some(state);
                 return;
             }
+            UiToggle::Background => {
+                use crate::theme::Background;
+                self.background = match self.background {
+                    Background::Dark => Background::Light,
+                    Background::Light => Background::Dark,
+                };
+                self.relayout_needed = true;
+                self.message = Some(format!("Background: {}", self.background.name()));
+                return;
+            }
             UiToggle::Highlight => {
                 self.reader.highlight = !self.reader.highlight;
                 ("Search highlights", self.reader.highlight)
@@ -278,6 +288,16 @@ impl App {
             SetArg::Toggle(name) => {
                 let on = self.get_bool(&name);
                 self.set_bool(&name, !on)
+            }
+            SetArg::Assign(name, value) if name == "background" => {
+                match crate::theme::Background::parse(&value) {
+                    Some(b) => {
+                        self.background = b;
+                        self.relayout_needed = true;
+                        Ok(())
+                    }
+                    None => Err(format!("E474: Invalid argument: background={value}")),
+                }
             }
             SetArg::Assign(name, value) if name == "review" => {
                 match super::review::parse_mode(&value) {
@@ -382,6 +402,9 @@ impl App {
             Some(OptKind::Bool) if self.get_bool(name) => name.to_string(),
             Some(OptKind::Bool) => format!("no{name}"),
             Some(OptKind::Number) => format!("{name}={}", self.get_number(name)),
+            Some(OptKind::Text) if name == "background" => {
+                format!("{name}={}", self.background.name())
+            }
             Some(OptKind::Text) => format!("{name}={}", super::review::mode_name(self.review)),
             None => format!("E518: Unknown option: {name}"),
         }

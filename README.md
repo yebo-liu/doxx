@@ -71,7 +71,7 @@ Everything upstream doxx does still works: formatting, tables, equations as LaTe
   </table>
 </div>
 
-The screenshots show [`assets/demo-manuscript.docx`](assets/demo-manuscript.docx), an invented manuscript made by [`scripts/make_demo_docx.py`](scripts/make_demo_docx.py), opened with `doxx --color`. [`scripts/screenshot.py`](scripts/screenshot.py) drives doxx in a pseudo-terminal and renders the screen.
+The screenshots show [`assets/demo-manuscript.docx`](assets/demo-manuscript.docx), an invented manuscript made by [`scripts/make_demo_docx.py`](scripts/make_demo_docx.py). [`scripts/screenshot.py`](scripts/screenshot.py) drives doxx in a pseudo-terminal and renders the screen.
 
 ## Install
 
@@ -97,7 +97,7 @@ On Linux you also need `libxcb` (clipboard). Optional extras:
 ## Quick start
 
 ```bash
-doxx manuscript.docx           # add --color for coloured markup, citations and headings
+doxx manuscript.docx
 ```
 
 | Try | What happens |
@@ -168,7 +168,7 @@ Yanked text goes to the system clipboard, or through the terminal (OSC 52) over 
 | `Space z` + key | Citations and Zotero: `z` show the cited work in Zotero (`gz`), `o` open the DOI or link (`gx`), `d` reference-list entry (`gd`), `r` everywhere the work is cited (`gr`), `k` full references (`K`), `y` copy the references, `c` all citations, `m` citations missing from the reference list |
 | `Space r` + key | Review: `r` cycle Markup, Final, Original; `m` `f` `o` choose one; `s` sidebar; `c` `a` `n` sidebar on changes, comments, notes |
 | `Space f` + key | File: `o` open the document in Word (the system's app for it), `s` save a copy: fills in `:w <name>.md`; change the extension to `.txt`, `.json`, `.csv` or `.ansi` for other formats |
-| `Space u` + key | Toggles: `w` or `z` text width (full or capped), `c` colour, `i` pictures, `h` search highlights, `r` clear them, `S` smooth scrolling, `k` which-key panel |
+| `Space u` + key | Toggles: `w` or `z` text width (full or capped), `c` colour, `b` light or dark background, `i` pictures, `h` search highlights, `r` clear them, `S` smooth scrolling, `k` which-key panel |
 | `Space y` + key | Yank: `y` line, `p` paragraph, `r` the citation's references, `d` whole document |
 | `Space w` + key | Windows: `w` other, `h` text, `l` sidebar, `p` previous, `d` close the sidebar |
 | `Space q q` | Quit |
@@ -228,7 +228,9 @@ The lists (`Space Space`, `Space /`, `Space s …`, `Space z c`, `Space z m`, `g
 
 ## Review
 
-Documents with tracked changes open in Markup: insertions underlined, deletions struck through. With colour on (`--color`, `Space u c` or `:set color`), insertions are green, deletions red, commented text sits on a dim yellow background, citations are cyan and links blue. The status bar shows the mode.
+Documents with tracked changes open in Markup: insertions green and underlined, deletions red and struck through, commented text on a yellow background, citations cyan and links blue. The status bar shows the mode. Colour is on unless `NO_COLOR` is set or the config says `color = false`; `Space u c` or `:set color!` switches it.
+
+doxx asks the terminal whether its background is light or dark and picks the fills behind text (status bar, selected entries, search matches, comments) to suit. Set `background = "light"` or `"dark"` in the config, or `:set background=light` / `Space u b` in a session, if it guesses wrong.
 
 | Keys | Action |
 |------|--------|
@@ -286,6 +288,8 @@ restore_position = true # reopen each document where you left it
 which_key = true        # after a prefix key (Space, g, z, [, ', y...), list what can follow
 which_key_delay = 400   # milliseconds before that list opens
 review = "markup"       # tracked changes at start: "markup", "final" or "original"
+color = true            # colour markup, citations, links and headings (default true)
+background = "auto"     # "auto" asks the terminal; "light" or "dark" to choose
 ```
 
 doxx remembers, per document, the cursor position, the marks `a`-`z`, closed folds, and recent searches and commands.
@@ -343,7 +347,7 @@ doxx [OPTIONS] <FILE>
 | `-p, --page <PAGE>` | Start at a page |
 | `-s, --search <TERM>` | Search and highlight a term at start |
 | `-r, --restore-position` | Reopen at the last position even if `restore_position = false` |
-| `--color` | Use the document's colours |
+| `--color` | Colour on, whatever the config or `NO_COLOR` says |
 | `--images`, `--no-images` | Show figures inline (Kitty, iTerm2, WezTerm, Sixel, half-blocks elsewhere), or never |
 | `--image-width <COLS>`, `--image-height <ROWS>`, `--image-scale <S>` | Limit or scale figures |
 | `--extract-images <DIR>` | Save the document's pictures to a folder |

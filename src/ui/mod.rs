@@ -107,6 +107,8 @@ pub struct App {
     message_is_error: bool,
     pending: String,
     color: bool,
+    /// Dark or light terminal (`:set background`).
+    pub(super) background: crate::theme::Background,
     max_width: Option<u16>,
     /// The text width before `Space u w` made it full, to go back to.
     full_width_from: Option<u16>,
@@ -166,7 +168,8 @@ impl App {
             message: None,
             message_is_error: false,
             pending: String::new(),
-            color: cli.color,
+            color: cli.color || config.display.color(),
+            background: crate::theme::background(config.display.background.as_deref()),
             max_width: config.display.max_width.filter(|w| *w > 0),
             full_width_from: None,
             smooth_scroll: config.display.smooth_scroll(),
@@ -236,6 +239,7 @@ impl App {
     fn build_layout(&self, text: Rect) -> DocLayout {
         let opts = LayoutOptions {
             color: self.color,
+            background: self.background,
             figure_rows: if self.images {
                 self.figures.rows(text.width, text.height)
             } else {

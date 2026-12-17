@@ -379,7 +379,7 @@ impl Builder<'_> {
             return;
         }
         self.anchors(block, runs);
-        let gs = graphemes(runs, self.color);
+        let gs = graphemes(runs, self.color, self.opts.background);
         self.wrapped(&gs, block, ("", Style::default()), "");
         self.end_block(block);
         self.blank();
@@ -404,7 +404,7 @@ impl Builder<'_> {
                 format!("{nest}• ")
             };
             self.anchors(block, &item.runs);
-            let gs = graphemes(&item.runs, self.color);
+            let gs = graphemes(&item.runs, self.color, self.opts.background);
             let rest = " ".repeat(bullet.width());
             self.wrapped(&gs, block, (&bullet, bullet_style), &rest);
             self.end_block(block);
@@ -539,7 +539,9 @@ impl Builder<'_> {
 
     fn equation(&mut self, index: usize, latex: &str) {
         let icon = self.style(Color::Cyan);
-        let style = self.style(Color::White).add_modifier(Modifier::BOLD);
+        let style = self
+            .style(self.opts.background.equation())
+            .add_modifier(Modifier::BOLD);
         let block = self.begin_block(index, BlockKind::Equation, latex.to_string(), true);
         let gs = plain_graphemes(latex, style);
         let marker = "📐 ";

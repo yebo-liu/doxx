@@ -14,6 +14,7 @@ pub mod keymap;
 pub mod layout;
 pub mod reader;
 pub mod terminal_image;
+pub mod theme;
 pub mod vim;
 pub mod widgets;
 pub mod zotero;

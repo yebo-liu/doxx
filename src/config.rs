@@ -42,9 +42,23 @@ pub struct DisplayConfig {
     /// ("markup", "final" or "original").
     #[serde(default)]
     pub review: Option<String>,
+    /// `dark`, `light`, or `auto` (ask the terminal): which fills suit the
+    /// terminal's background.
+    #[serde(default)]
+    pub background: Option<String>,
+    /// Colour markup, citations, links and headings in the viewer (default
+    /// on; `NO_COLOR` turns it off, `--color` on).
+    #[serde(default)]
+    pub color: Option<bool>,
 }
 
 impl DisplayConfig {
+    /// Whether the viewer starts with colour, unless `--color` says so.
+    pub fn color(&self) -> bool {
+        self.color
+            .unwrap_or_else(|| std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()))
+    }
+
     pub fn scrolloff(&self) -> u16 {
         self.scrolloff.unwrap_or(5)
     }

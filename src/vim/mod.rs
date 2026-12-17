@@ -154,6 +154,8 @@ pub enum UiToggle {
     SmoothScroll,
     WhichKey,
     Highlight,
+    /// Dark or light terminal background (LazyVim's `Space u b`).
+    Background,
 }
 
 /// Commands only the leader menu (`Space`) reaches.

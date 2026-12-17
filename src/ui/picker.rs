@@ -637,6 +637,7 @@ impl App {
 
     /// The picker along the bottom of `area`: title, prompt, list.
     pub(super) fn draw_picker(&mut self, f: &mut Frame, area: Rect) {
+        let background = self.background;
         let Some(p) = &mut self.picker else { return };
         if area.height < 3 {
             return;
@@ -713,11 +714,7 @@ impl App {
             .map(|&i| ListItem::new(p.line(i, width, &words)))
             .collect();
         let list = List::new(lines)
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )
+            .highlight_style(background.picker_selection())
             .highlight_symbol("▸ ");
         f.render_stateful_widget(list, list_area, &mut p.state);
     }

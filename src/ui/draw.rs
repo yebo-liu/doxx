@@ -123,6 +123,7 @@ fn draw_document(f: &mut Frame, area: Rect, app: &mut App) {
         current,
         selection: r.selection(),
         labels: &labels,
+        background: app.background,
     };
     let slots = view.render(text, f.buffer_mut());
     if app.anim.is_none() {
@@ -194,7 +195,7 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
         (_, Mode::Label) => (" JUMP ", Color::Magenta),
         _ => (" NORMAL ", Color::Blue),
     };
-    let base = Style::default().fg(Color::White).bg(Color::DarkGray);
+    let base = app.background.status();
 
     let file = app
         .document

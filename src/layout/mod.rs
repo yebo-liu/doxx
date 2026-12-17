@@ -129,6 +129,8 @@ pub struct FigureRef {
 pub struct LayoutOptions {
     /// Use document and theme colours.
     pub color: bool,
+    /// The terminal's background, for colours painted behind text.
+    pub background: crate::theme::Background,
     /// Rows for each figure that can be drawn, by element index. Figures not
     /// listed are shown as a caption line only.
     pub figure_rows: HashMap<usize, u16>,

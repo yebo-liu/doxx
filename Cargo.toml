@@ -63,6 +63,7 @@ anyhow = "1.0"
 dirs = "5.0"
 toml = "0.8"
 unicode-width = "0.2.0"
+terminal-colorsaurus = "1.0.3"
 
 # Release optimizations
 [profile.release]
