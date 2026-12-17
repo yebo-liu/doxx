@@ -107,6 +107,9 @@ pub struct App {
     message_is_error: bool,
     pending: String,
     color: bool,
+    /// `:set number`, `:set relativenumber`.
+    pub(super) number: bool,
+    pub(super) relative_number: bool,
     /// Dark or light terminal (`:set background`).
     pub(super) background: crate::theme::Background,
     max_width: Option<u16>,
@@ -169,6 +172,8 @@ impl App {
             message_is_error: false,
             pending: String::new(),
             color: cli.color || config.display.color(),
+            number: config.display.number,
+            relative_number: config.display.relative_number,
             background: crate::theme::background(config.display.background.as_deref()),
             max_width: config.display.max_width.filter(|w| *w > 0),
             full_width_from: None,

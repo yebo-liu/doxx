@@ -88,6 +88,49 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 }
 
+/// Columns for line numbers up to `lines`: at least three digits, then a
+/// space.
+fn gutter_width(lines: usize) -> u16 {
+    let digits = lines.max(1).to_string().len().max(3);
+    digits as u16 + 1
+}
+
+/// What the number column shows for `line`, as vim does: with
+/// `relativenumber` the distance from the cursor (the cursor line itself
+/// shows its number with `number` too, else 0).
+fn line_number(line: usize, cursor: usize, number: bool, relative: bool) -> usize {
+    match (relative, line == cursor) {
+        (true, true) if number => line + 1,
+        (true, _) => line.abs_diff(cursor),
+        (false, _) => line + 1,
+    }
+}
+
+/// The number column, one number per screen line from `top`.
+fn draw_numbers(f: &mut Frame, area: Rect, app: &App, top: usize) {
+    if area.width < 2 {
+        return;
+    }
+    let cursor = app.reader.cursor.line;
+    let total = app.layout.lines.len();
+    let dim = Style::default().fg(Color::DarkGray);
+    let here = Style::default()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::BOLD);
+    let width = area.width as usize - 1;
+    let lines: Vec<Line> = (top..top + area.height as usize)
+        .map(|line| {
+            if line >= total {
+                return Line::default();
+            }
+            let n = line_number(line, cursor, app.number, app.relative_number);
+            let style = if line == cursor { here } else { dim };
+            Line::styled(format!("{n:>width$} "), style)
+        })
+        .collect();
+    f.render_widget(Paragraph::new(lines), area);
+}
+
 fn draw_document(f: &mut Frame, area: Rect, app: &mut App) {
     // Rightmost column for the scrollbar, then centre the text column.
     let mut text = Rect {
@@ -100,6 +143,21 @@ fn draw_document(f: &mut Frame, area: Rect, app: &mut App) {
             text.width = max;
         }
     }
+    // The number column: left of the text column when there is room,
+    // else taken from it.
+    let gutter = (app.number || app.relative_number).then(|| {
+        let width = gutter_width(app.layout.lines.len());
+        if text.x < area.x + width {
+            let take = width.min(text.width.saturating_sub(1));
+            text.x += take;
+            text.width -= take;
+        }
+        Rect {
+            x: text.x.saturating_sub(width),
+            width: width.min(text.x - area.x),
+            ..text
+        }
+    });
     app.text_area = text;
     app.ensure_layout(text);
 
@@ -126,6 +184,9 @@ fn draw_document(f: &mut Frame, area: Rect, app: &mut App) {
         background: app.background,
     };
     let slots = view.render(text, f.buffer_mut());
+    if let Some(g) = gutter {
+        draw_numbers(f, g, app, top);
+    }
     if app.anim.is_none() {
         app.figures.draw(f, &app.layout, &slots);
     }
@@ -326,7 +387,7 @@ const VIM_HELP: &[(&str, &str)] = &[
     ),
     (
         "Command",
-        ":42  :set so=3  :set tw=80  :w notes.md  :marks  :noh  :q",
+        ":42  :set nu rnu tw=80  :w notes.md  :marks  :noh  :q",
     ),
     (
         "Review",
@@ -503,4 +564,30 @@ pub(super) fn clear(f: &mut Frame, area: Rect) {
         }
     }
     f.render_widget(Clear, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_as_vim_shows_them() {
+        // number: every line its own number.
+        assert_eq!(line_number(9, 4, true, false), 10);
+        // relativenumber: the distance, 0 on the cursor line.
+        assert_eq!(line_number(9, 4, false, true), 5);
+        assert_eq!(line_number(1, 4, false, true), 3);
+        assert_eq!(line_number(4, 4, false, true), 0);
+        // Both: the cursor line shows its own number.
+        assert_eq!(line_number(4, 4, true, true), 5);
+        assert_eq!(line_number(6, 4, true, true), 2);
+    }
+
+    #[test]
+    fn gutter_fits_the_largest_number() {
+        assert_eq!(gutter_width(0), 4);
+        assert_eq!(gutter_width(999), 4);
+        assert_eq!(gutter_width(1000), 5);
+        assert_eq!(gutter_width(12345), 6);
+    }
 }

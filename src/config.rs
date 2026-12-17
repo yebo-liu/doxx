@@ -50,6 +50,12 @@ pub struct DisplayConfig {
     /// on; `NO_COLOR` turns it off, `--color` on).
     #[serde(default)]
     pub color: Option<bool>,
+    /// Line numbers beside the text (`:set number`).
+    #[serde(default)]
+    pub number: bool,
+    /// Line numbers counted from the cursor (`:set relativenumber`).
+    #[serde(default)]
+    pub relative_number: bool,
 }
 
 impl DisplayConfig {

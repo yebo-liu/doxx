@@ -170,7 +170,7 @@ Yanked text goes to the system clipboard, or through the terminal (OSC 52) over 
 | `Space z` + key | Citations and Zotero: `z` show the cited work in Zotero (`gz`), `o` open the DOI or link (`gx`), `d` reference-list entry (`gd`), `r` everywhere the work is cited (`gr`), `k` full references (`K`), `y` copy the references, `c` all citations, `m` citations missing from the reference list |
 | `Space r` + key | Review: `r` cycle Markup, Final, Original; `m` `f` `o` choose one; `s` sidebar; `c` `a` `n` sidebar on changes, comments, notes |
 | `Space f` + key | File: `o` open the document in Word (the system's app for it), `s` save a copy: fills in `:w <name>.md`; change the extension to `.txt`, `.json`, `.csv` or `.ansi` for other formats |
-| `Space u` + key | Toggles: `w` or `z` text width (full or capped), `c` colour, `b` light or dark background, `i` pictures, `h` search highlights, `r` clear them, `S` smooth scrolling, `k` which-key panel |
+| `Space u` + key | Toggles: `w` or `z` text width (full or capped), `c` colour, `b` light or dark background, `l` line numbers, `L` relative line numbers, `i` pictures, `h` search highlights, `r` clear them, `S` smooth scrolling, `k` which-key panel |
 | `Space y` + key | Yank: `y` line, `p` paragraph, `r` the citation's references, `d` whole document |
 | `Space w` + key | Windows: `w` other, `h` text, `l` sidebar, `p` previous, `d` close the sidebar |
 | `Space q q` | Quit |
@@ -189,6 +189,7 @@ The keys below do in doxx what they do in LazyVim, or the nearest thing a reader
 | `Space x x` | Trouble: the list of problems | Review sidebar: comments, changes, notes |
 | `Space u w`, `Space u z` | Wrap, zen mode | Text width |
 | `Space u S`, `Space u r` | Smooth scroll, clear highlights | The same |
+| `Space u l`, `Space u L`, `Space u b` | Line numbers, relative numbers, dark background | The same |
 | `Space w d`, `Ctrl-w c`, `Ctrl-h` `Ctrl-l` | Close a window, move between windows | Close the sidebar, move between text and sidebar |
 | `Space f o` | Open the file in its app (your config) | Open the document in Word |
 | `Space q q`, `Space ?` | Quit, keys | The same |
@@ -221,7 +222,7 @@ The lists (`Space Space`, `Space /`, `Space s …`, `Space z c`, `Space z m`, `g
 |---------|--------|
 | `:42`, `:$` | Go to line 42, to the last line |
 | `:noh` | Hide search highlights |
-| `:set so=3`, `:set tw=80`, `:set noimages`, `:set color!`, `:set so?`, `:set` | Change, toggle or show an option for this session: `scrolloff`, `textwidth` (the column cap, 0 = full width), `smoothscroll`, `images`, `color`, `whichkey`, `foldlevel`, `review` (`:set rv=final`) |
+| `:set so=3`, `:set tw=80`, `:set nu`, `:set rnu`, `:set color!`, `:set so?`, `:set` | Change, toggle or show an option for this session: `scrolloff`, `textwidth` (the column cap, 0 = full width), `number`, `relativenumber`, `smoothscroll`, `images`, `color`, `background`, `whichkey`, `foldlevel`, `review` (`:set rv=final`) |
 | `:marks`, `:delm a`, `:delm!` | List marks, delete marks |
 | `:foldclose`, `:foldopen` (`!` for every level) | Like `zc` / `zo` |
 | `:w notes.md` | Export the document (final text): `.md`, `.txt`, `.json`, `.csv` or `.ansi` by extension (`:w!` overwrites) |
@@ -292,6 +293,8 @@ which_key_delay = 400   # milliseconds before that list opens
 review = "markup"       # tracked changes at start: "markup", "final" or "original"
 color = true            # colour markup, citations, links and headings (default true)
 background = "auto"     # "auto" asks the terminal; "light" or "dark" to choose
+number = false          # line numbers beside the text (:set number, Space u l)
+relative_number = false # numbers counted from the cursor (:set relativenumber, Space u L)
 ```
 
 doxx remembers, per document, the cursor position, the marks `a`-`z`, closed folds, and recent searches and commands.

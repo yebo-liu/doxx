@@ -251,6 +251,8 @@ impl App {
             UiToggle::Color => ("Colour", self.flip("color")),
             UiToggle::SmoothScroll => ("Smooth scrolling", self.flip("smoothscroll")),
             UiToggle::WhichKey => ("Which-key popup", self.flip("whichkey")),
+            UiToggle::Number => ("Line numbers", self.flip("number")),
+            UiToggle::RelativeNumber => ("Relative line numbers", self.flip("relativenumber")),
         };
         self.message = Some(format!("{name} {}", if on { "on" } else { "off" }));
     }
@@ -324,6 +326,8 @@ impl App {
             "images" => self.images,
             "color" => self.color,
             "whichkey" => self.which_key,
+            "number" => self.number,
+            "relativenumber" => self.relative_number,
             _ => false,
         }
     }
@@ -341,6 +345,8 @@ impl App {
         match name {
             "smoothscroll" => self.smooth_scroll = on,
             "whichkey" => self.which_key = on,
+            "number" => self.number = on,
+            "relativenumber" => self.relative_number = on,
             "color" => {
                 self.color = on;
                 self.relayout_needed = true;

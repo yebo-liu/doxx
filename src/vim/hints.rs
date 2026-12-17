@@ -147,6 +147,8 @@ const LEADER_UI: &[Hint] = &[
     h("z", "Text width: full or capped"),
     h("c", "Colour"),
     h("b", "Light or dark background"),
+    h("l", "Line numbers"),
+    h("L", "Relative line numbers"),
     h("i", "Pictures"),
     h("h", "Search highlights"),
     h("r", "Clear search highlights"),
