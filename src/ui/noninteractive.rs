@@ -65,6 +65,7 @@ pub async fn run_non_interactive(document: Document, cli: &Cli) -> Result<()> {
                         level,
                         text,
                         number,
+                        ..
                     } => {
                         let prefix = match level {
                             1 => "# ",

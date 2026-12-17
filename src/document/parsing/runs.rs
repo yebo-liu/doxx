@@ -24,6 +24,9 @@ pub(crate) struct WalkedParagraph {
     pub runs: Vec<FormattedRun>,
     /// Text boxes anchored in the paragraph, one group of lines per shape.
     pub text_boxes: Vec<Vec<String>>,
+    /// Display equations in the paragraph (`m:oMathPara`), in order; inline
+    /// ones are in `runs` as `$latex$`.
+    pub display_math: Vec<super::prep::Math>,
 }
 
 /// Tracked change and link that apply to the runs being visited.
@@ -70,6 +73,8 @@ pub(crate) struct RunWalker<'a> {
     /// Word note id → index in `notes`, per kind.
     footnote_index: HashMap<i64, usize>,
     endnote_index: HashMap<i64, usize>,
+    /// Display equations met in the paragraph being walked.
+    display_math: Vec<super::prep::Math>,
 }
 
 impl<'a> RunWalker<'a> {
@@ -95,6 +100,7 @@ impl<'a> RunWalker<'a> {
             notes: Vec::new(),
             footnote_index: HashMap::new(),
             endnote_index: HashMap::new(),
+            display_math: Vec::new(),
         }
     }
 
@@ -103,6 +109,7 @@ impl<'a> RunWalker<'a> {
         let mut out = WalkedParagraph::default();
         self.children(&para.children, &Context::default(), &mut out);
         self.end_paragraph();
+        out.display_math = std::mem::take(&mut self.display_math);
         out
     }
 
@@ -312,6 +319,22 @@ impl<'a> RunWalker<'a> {
                 }
                 Segment::Marker(Marker::Endnote(id)) => {
                     pieces.push(self.note_reference(NoteKind::Endnote, id, formatting, ctx));
+                }
+                Segment::Marker(Marker::Math(n)) => {
+                    let Some(math) = self.prepared.math.get(n) else {
+                        continue;
+                    };
+                    // A display equation stands apart, unless it was deleted:
+                    // then it is struck text that the final view drops.
+                    if math.display && !ctx.is_deleted() {
+                        self.display_math.push(math.clone());
+                        continue;
+                    }
+                    pieces.push(FormattedRun {
+                        text: format!("${}$", math.latex),
+                        formatting: formatting.clone(),
+                        meta: self.meta(ctx),
+                    });
                 }
                 // Payload markers belong in instruction text, not in run text.
                 Segment::Marker(Marker::FieldData(_)) => {}

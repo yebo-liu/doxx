@@ -39,6 +39,7 @@ pub fn format_as_markdown(document: &Document) -> String {
                 level,
                 text,
                 number,
+                ..
             } => {
                 let prefix = "#".repeat(*level as usize);
                 let heading_text = if let Some(number) = number {
@@ -395,6 +396,7 @@ fn export_to_text_with_images(document: &Document) {
                 level,
                 text,
                 number,
+                ..
             } => {
                 let prefix = "#".repeat(*level as usize);
                 let heading_text = if let Some(number) = number {

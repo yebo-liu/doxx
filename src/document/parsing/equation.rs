@@ -1,284 +1,57 @@
-//! Equation extraction and OMML to LaTeX conversion
+//! OMML (Office Math Markup Language) to LaTeX.
 //!
-//! This module handles extraction of mathematical equations from Word documents
-//! and conversion from OMML (Office Math Markup Language) to LaTeX format.
+//! docx-rs drops Word's equations, so the package pass in `prep` cuts each
+//! `m:oMath` out of document.xml, converts it here, and leaves a marker at
+//! its place.
 
-use anyhow::Result;
-use std::path::Path;
-
-/// Equation type and context information
-#[derive(Debug, Clone)]
-pub(crate) struct EquationInfo {
-    pub(crate) latex: String,
-    pub(crate) fallback: String,
-    pub(crate) is_inline: bool,
-    pub(crate) paragraph_index: usize,
-}
-
-/// Represents content within a paragraph (text or inline equation)
-#[derive(Debug, Clone)]
-pub(crate) enum ParagraphContent {
-    Text(String),
-    #[allow(dead_code)] // fallback may be used for UI display in future
-    InlineEquation {
-        latex: String,
-        fallback: String,
-    },
-}
-
-/// Parse paragraphs with inline equations directly from XML
-/// Returns a map of paragraph index to ordered content (text and inline equations)
-pub(crate) fn extract_inline_equation_positions(
-    file_path: &Path,
-) -> Result<std::collections::HashMap<usize, Vec<ParagraphContent>>> {
-    use quick_xml::events::Event;
+/// LaTeX for one `<m:oMath>...</m:oMath>` element, and its plain text as a
+/// fallback.
+pub(crate) fn convert_omml(element: &str) -> (String, String) {
+    use quick_xml::events::{BytesStart, Event};
     use quick_xml::Reader;
-    use std::fs::File;
-    use std::io::Read;
-    use zip::ZipArchive;
 
-    let file = File::open(file_path)?;
-    let mut archive = ZipArchive::new(file)?;
-
-    // Read word/document.xml
-    let mut document_xml = String::new();
-    let mut xml_file = archive.by_name("word/document.xml")?;
-    xml_file.read_to_string(&mut document_xml)?;
-
-    let mut paragraphs: std::collections::HashMap<usize, Vec<ParagraphContent>> =
-        std::collections::HashMap::new();
-    let mut reader = Reader::from_str(&document_xml);
-    reader.config_mut().trim_text(false); // Don't trim to preserve spacing
-
-    let mut buf = Vec::new();
-    let mut in_paragraph = false;
-    let mut in_math = false;
-    let mut in_math_para = false; // Track if we're in a display equation
-    let mut in_text_run = false;
-    let mut current_paragraph_index = 0;
-    let mut current_paragraph_content: Vec<ParagraphContent> = Vec::new();
-    let mut current_text = String::new();
-    let mut current_omml = String::new();
-
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(ref e)) if e.name().as_ref() == b"w:p" => {
-                in_paragraph = true;
-                current_paragraph_index += 1;
-                current_paragraph_content.clear();
-            }
-            Ok(Event::End(ref e)) if e.name().as_ref() == b"w:p" => {
-                in_paragraph = false;
-                if !current_paragraph_content.is_empty() {
-                    paragraphs.insert(current_paragraph_index, current_paragraph_content.clone());
-                }
-            }
-            Ok(Event::Start(ref e)) if e.name().as_ref() == b"m:oMathPara" => {
-                in_math_para = true;
-            }
-            Ok(Event::End(ref e)) if e.name().as_ref() == b"m:oMathPara" => {
-                in_math_para = false;
-            }
-            Ok(Event::Start(ref e))
-                if e.name().as_ref() == b"m:oMath" && in_paragraph && !in_math_para =>
-            {
-                // Inline equation (not wrapped in oMathPara)
-                in_math = true;
-                current_omml.clear();
-            }
-            Ok(Event::End(ref e)) if e.name().as_ref() == b"m:oMath" && in_math => {
-                in_math = false;
-                let (latex, fallback) = parse_simple_omml(&current_omml);
-                current_paragraph_content
-                    .push(ParagraphContent::InlineEquation { latex, fallback });
-                current_omml.clear();
-            }
-            Ok(Event::Start(ref e)) if e.name().as_ref() == b"w:t" && in_paragraph && !in_math => {
-                in_text_run = true;
-                current_text.clear();
-            }
-            Ok(Event::End(ref e)) if e.name().as_ref() == b"w:t" && in_text_run => {
-                in_text_run = false;
-                if !current_text.is_empty() {
-                    current_paragraph_content.push(ParagraphContent::Text(current_text.clone()));
-                }
-            }
-            Ok(Event::Text(ref e)) if in_text_run => {
-                current_text.push_str(&e.unescape().unwrap_or_default());
-            }
-            // Capture OMML content for inline equations
-            Ok(Event::Start(ref e)) if in_math => {
-                let name_ref = e.name();
-                let tag_name = std::str::from_utf8(name_ref.as_ref()).unwrap_or("");
-                current_omml.push('<');
-                current_omml.push_str(tag_name);
-                for a in e.attributes().flatten() {
-                    let key = std::str::from_utf8(a.key.as_ref()).unwrap_or("");
-                    let value = String::from_utf8_lossy(&a.value);
-                    current_omml.push(' ');
-                    current_omml.push_str(key);
-                    current_omml.push_str("=\"");
-                    current_omml.push_str(&value);
-                    current_omml.push('"');
-                }
-                current_omml.push('>');
-            }
-            Ok(Event::End(ref e)) if in_math => {
-                let name_ref = e.name();
-                let tag_name = std::str::from_utf8(name_ref.as_ref()).unwrap_or("");
-                current_omml.push_str("</");
-                current_omml.push_str(tag_name);
-                current_omml.push('>');
-            }
-            Ok(Event::Empty(ref e)) if in_math => {
-                let name_ref = e.name();
-                let tag_name = std::str::from_utf8(name_ref.as_ref()).unwrap_or("");
-                current_omml.push('<');
-                current_omml.push_str(tag_name);
-                for a in e.attributes().flatten() {
-                    let key = std::str::from_utf8(a.key.as_ref()).unwrap_or("");
-                    let value = String::from_utf8_lossy(&a.value);
-                    current_omml.push(' ');
-                    current_omml.push_str(key);
-                    current_omml.push_str("=\"");
-                    current_omml.push_str(&value);
-                    current_omml.push('"');
-                }
-                current_omml.push_str("/>");
-            }
-            Ok(Event::Text(ref e)) if in_math => {
-                current_omml.push_str(&e.unescape().unwrap_or_default());
-            }
-            Ok(Event::Eof) => break,
-            Err(e) => {
-                eprintln!("Error reading XML for inline equations: {e}");
-                break;
-            }
-            _ => {}
+    fn open(out: &mut String, e: &BytesStart, empty: bool) {
+        out.push('<');
+        out.push_str(std::str::from_utf8(e.name().as_ref()).unwrap_or(""));
+        for a in e.attributes().flatten() {
+            out.push(' ');
+            out.push_str(std::str::from_utf8(a.key.as_ref()).unwrap_or(""));
+            out.push_str("=\"");
+            out.push_str(&String::from_utf8_lossy(&a.value));
+            out.push('"');
         }
-        buf.clear();
+        out.push_str(if empty { "/>" } else { ">" });
     }
 
-    Ok(paragraphs)
-}
-
-/// Extract equations from .docx file by reading raw XML
-/// Since docx-rs doesn't expose OMML (Office Math Markup Language), we parse the ZIP directly
-pub(crate) fn extract_equations_from_docx(file_path: &Path) -> Result<Vec<EquationInfo>> {
-    use quick_xml::events::Event;
-    use quick_xml::Reader;
-    use std::fs::File;
-    use std::io::Read;
-    use zip::ZipArchive;
-
-    let file = File::open(file_path)?;
-    let mut archive = ZipArchive::new(file)?;
-
-    // Read word/document.xml
-    let mut document_xml = String::new();
-    let mut xml_file = archive.by_name("word/document.xml")?;
-    xml_file.read_to_string(&mut document_xml)?;
-
-    let mut equations = Vec::new();
-    let mut reader = Reader::from_str(&document_xml);
+    let mut reader = Reader::from_str(element);
     reader.config_mut().trim_text(true);
-
-    let mut buf = Vec::new();
-    let mut in_math = false;
-    let mut in_math_para = false;
-    let mut current_omml = String::new();
-    let mut current_paragraph_index = 0;
-
+    // The element's content, tags rebuilt and text unescaped, without the
+    // outer `m:oMath`.
+    let mut inner = String::new();
+    let mut depth = 0usize;
     loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(ref e)) if e.name().as_ref() == b"w:p" => {
-                current_paragraph_index += 1;
-            }
-            Ok(Event::Start(ref e)) if e.name().as_ref() == b"m:oMathPara" => {
-                in_math_para = true;
-            }
-            Ok(Event::End(ref e)) if e.name().as_ref() == b"m:oMathPara" => {
-                in_math_para = false;
-            }
-            Ok(Event::Start(ref e)) if e.name().as_ref() == b"m:oMath" => {
-                in_math = true;
-                current_omml.clear();
-            }
-            Ok(Event::End(ref e)) if e.name().as_ref() == b"m:oMath" => {
-                in_math = false;
-
-                // Parse the collected OMML to LaTeX
-                let (latex, fallback) = parse_simple_omml(&current_omml);
-
-                // Inline equations are NOT wrapped in <m:oMathPara>
-                let is_inline = !in_math_para;
-
-                equations.push(EquationInfo {
-                    latex,
-                    fallback,
-                    is_inline,
-                    paragraph_index: current_paragraph_index,
-                });
-                current_omml.clear();
-            }
-            Ok(Event::Start(ref e)) if in_math => {
-                let name_ref = e.name();
-                let tag_name = std::str::from_utf8(name_ref.as_ref()).unwrap_or("");
-                current_omml.push('<');
-                current_omml.push_str(tag_name);
-
-                // Capture attributes (e.g., m:chr m:val="∑")
-                for a in e.attributes().flatten() {
-                    let key = std::str::from_utf8(a.key.as_ref()).unwrap_or("");
-                    let value = String::from_utf8_lossy(&a.value);
-                    current_omml.push(' ');
-                    current_omml.push_str(key);
-                    current_omml.push_str("=\"");
-                    current_omml.push_str(&value);
-                    current_omml.push('"');
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                if depth > 0 {
+                    open(&mut inner, &e, false);
                 }
-                current_omml.push('>');
+                depth += 1;
             }
-            Ok(Event::End(ref e)) if in_math => {
-                let name_ref = e.name();
-                let tag_name = std::str::from_utf8(name_ref.as_ref()).unwrap_or("");
-                current_omml.push_str("</");
-                current_omml.push_str(tag_name);
-                current_omml.push('>');
-            }
-            Ok(Event::Empty(ref e)) if in_math => {
-                // Handle self-closing tags like <m:type m:val="noBar"/>
-                let name_ref = e.name();
-                let tag_name = std::str::from_utf8(name_ref.as_ref()).unwrap_or("");
-                current_omml.push('<');
-                current_omml.push_str(tag_name);
-
-                // Capture attributes
-                for a in e.attributes().flatten() {
-                    let key = std::str::from_utf8(a.key.as_ref()).unwrap_or("");
-                    let value = String::from_utf8_lossy(&a.value);
-                    current_omml.push(' ');
-                    current_omml.push_str(key);
-                    current_omml.push_str("=\"");
-                    current_omml.push_str(&value);
-                    current_omml.push('"');
+            Ok(Event::End(e)) => {
+                depth = depth.saturating_sub(1);
+                if depth > 0 {
+                    inner.push_str("</");
+                    inner.push_str(std::str::from_utf8(e.name().as_ref()).unwrap_or(""));
+                    inner.push('>');
                 }
-                current_omml.push_str("/>");
             }
-            Ok(Event::Text(ref e)) if in_math => {
-                current_omml.push_str(&e.unescape().unwrap_or_default());
-            }
-            Ok(Event::Eof) => break,
-            Err(e) => {
-                eprintln!("Error reading OMML: {e}");
-                break;
-            }
+            Ok(Event::Empty(e)) if depth > 0 => open(&mut inner, &e, true),
+            Ok(Event::Text(t)) if depth > 0 => inner.push_str(&t.unescape().unwrap_or_default()),
+            Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
-        buf.clear();
     }
-
-    Ok(equations)
+    parse_simple_omml(&inner)
 }
 
 /// OMML parser that converts to LaTeX format

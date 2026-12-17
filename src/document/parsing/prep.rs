@@ -13,6 +13,7 @@
 //! | `<w:endnoteReference w:id="N"/>` | `<w:t>⟨EN⟩</w:t>` |
 //! | `w:delInstrText` | `w:instrText` |
 //! | `w:moveFrom` / `w:moveTo` | `w:del` / `w:ins` |
+//! | `<m:oMath>` (or each one in an `<m:oMathPara>`) | `<w:r><w:t>⟨Qn⟩</w:t></w:r>`, in a `w:del` or `w:ins` when all its text is deleted or inserted |
 //!
 //! `⟨` is [`MARK_OPEN`] and `⟩` is [`MARK_CLOSE`].
 
@@ -43,6 +44,18 @@ pub enum Marker {
     Footnote(i64),
     /// An endnote reference, by Word's note id.
     Endnote(i64),
+    /// Index into [`Prepared::math`]: an equation.
+    Math(usize),
+}
+
+/// An equation cut out of document.xml.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Math {
+    pub latex: String,
+    /// The equation's plain text.
+    pub fallback: String,
+    /// On its own line (in an `m:oMathPara`), not in the text.
+    pub display: bool,
 }
 
 /// A piece of text as [`split_markers`] cuts it.
@@ -63,6 +76,8 @@ pub struct Prepared {
     pub footnotes: HashMap<i64, String>,
     /// Endnote id → final text.
     pub endnotes: HashMap<i64, String>,
+    /// Equations, in document order.
+    pub math: Vec<Math>,
 }
 
 const MAIN_DOCUMENT: &str = "word/document.xml";
@@ -85,7 +100,9 @@ pub fn prepare(package: &[u8]) -> anyhow::Result<Prepared> {
     let mut prepared = Prepared::default();
     // A document that is not UTF-8 is left for docx-rs to read or reject.
     if let Ok(xml) = std::str::from_utf8(&document) {
-        if let Some(rewritten) = rewrite_document_xml(xml, &mut prepared.field_data) {
+        let rewritten =
+            rewrite_document_xml_with(xml, &mut prepared.field_data, &mut prepared.math);
+        if let Some(rewritten) = rewritten {
             prepared.package = Some(rebuild(&mut archive, &document_path, rewritten.as_bytes())?);
         }
     }
@@ -220,13 +237,23 @@ pub(crate) fn attribute_value(raw: &[u8]) -> String {
 
 /// The document.xml rewrite on its own. Decoded payloads are appended to
 /// `field_data`. `None` when nothing needed rewriting.
+#[cfg(test)]
 pub fn rewrite_document_xml(xml: &str, field_data: &mut Vec<String>) -> Option<String> {
+    rewrite_document_xml_with(xml, field_data, &mut Vec::new())
+}
+
+/// The rewrite, with equations appended to `math`.
+pub fn rewrite_document_xml_with(
+    xml: &str,
+    field_data: &mut Vec<String>,
+    math: &mut Vec<Math>,
+) -> Option<String> {
     let mut out: Option<String> = None;
     let mut copied = 0;
     let mut pos = 0;
     while let Some(offset) = xml[pos..].find('<') {
         let start = pos + offset;
-        match rewrite_at(xml, start, field_data) {
+        match rewrite_at(xml, start, field_data, math) {
             Some((end, replacement)) => {
                 let out = out.get_or_insert_with(|| String::with_capacity(xml.len() + 1024));
                 out.push_str(&xml[copied..start]);
@@ -246,7 +273,12 @@ pub fn rewrite_document_xml(xml: &str, field_data: &mut Vec<String>) -> Option<S
 /// The rewrite of the markup starting at `start` (a `<`): the end of what it
 /// replaces and the replacement. Only names are rewritten for the revision
 /// and `delInstrText` tags; their attributes are copied as they are.
-fn rewrite_at(xml: &str, start: usize, field_data: &mut Vec<String>) -> Option<(usize, String)> {
+fn rewrite_at(
+    xml: &str,
+    start: usize,
+    field_data: &mut Vec<String>,
+    math: &mut Vec<Math>,
+) -> Option<(usize, String)> {
     let (closing, name) = tag_name(xml, start)?;
     let name_end = start + 1 + usize::from(closing) + name.len();
     let renamed = match name {
@@ -264,6 +296,7 @@ fn rewrite_at(xml: &str, start: usize, field_data: &mut Vec<String>) -> Option<(
     }
     match name {
         "w:fldChar" => rewrite_field_begin(xml, start, field_data),
+        "m:oMathPara" | "m:oMath" => rewrite_math(xml, start, name, math),
         "w:footnoteReference" | "w:endnoteReference" => {
             let open_end = tag_end(xml, start)?;
             let tag = &xml[start..open_end];
@@ -282,6 +315,94 @@ fn rewrite_at(xml: &str, start: usize, field_data: &mut Vec<String>) -> Option<(
             Some((end, format!("<w:t>{}</w:t>", marker_text(marker))))
         }
         _ => None,
+    }
+}
+
+/// An equation, or the equations of an `m:oMathPara`, become marker runs.
+/// One whose text is all deleted (or all inserted) keeps that change, unless
+/// it already sits in one.
+fn rewrite_math(
+    xml: &str,
+    start: usize,
+    name: &str,
+    math: &mut Vec<Math>,
+) -> Option<(usize, String)> {
+    let open_end = tag_end(xml, start)?;
+    if xml[start..open_end].ends_with("/>") {
+        return Some((open_end, String::new()));
+    }
+    let close = format!("</{name}>");
+    let end = open_end + xml[open_end..].find(&close)? + close.len();
+    let display = name == "m:oMathPara";
+    let element = &xml[start..end];
+    let mut equations = Vec::new();
+    if display {
+        let mut from = 0;
+        while let Some(at) = find_tag(&element[from..], "m:oMath").map(|i| from + i) {
+            let stop = element[at..]
+                .find("</m:oMath>")
+                .map(|i| at + i + "</m:oMath>".len());
+            let Some(stop) = stop else { break };
+            equations.push(&element[at..stop]);
+            from = stop;
+        }
+    } else {
+        equations.push(element);
+    }
+    let mut out = String::new();
+    for eq in equations {
+        let (latex, fallback) = super::equation::convert_omml(eq);
+        let marker = marker_text(Marker::Math(math.len()));
+        math.push(Math {
+            latex,
+            fallback,
+            display,
+        });
+        let run = format!("<w:r><w:t>{marker}</w:t></w:r>");
+        let deleted_run = format!("<w:r><w:delText>{marker}</w:delText></w:r>");
+        let change = |tag: &str| {
+            (!inside(xml, start, tag))
+                .then(|| all_text_in(eq, tag))
+                .flatten()
+        };
+        match (change("w:del"), change("w:ins")) {
+            (Some(open), _) => out.push_str(&format!("{open}{deleted_run}</w:del>")),
+            (None, Some(open)) => out.push_str(&format!("{open}{run}</w:ins>")),
+            _ => out.push_str(&run),
+        }
+    }
+    Some((end, out))
+}
+
+/// When every `m:t` of an equation is inside a `tag` (`w:del` or `w:ins`),
+/// the first such tag's opening.
+fn all_text_in<'a>(eq: &'a str, tag: &str) -> Option<&'a str> {
+    let mut first = None;
+    let mut any = false;
+    // Word puts the change inside each math run: <m:r><w:del ...>...<m:t>.
+    for piece in eq.split("<m:r>").skip(1).chain(eq.split("<m:r ").skip(1)) {
+        let Some(text) = find_tag(piece, "m:t") else {
+            continue;
+        };
+        any = true;
+        let opening = find_tag(&piece[..text], tag)?;
+        let tag_end = tag_end(piece, opening)?;
+        first.get_or_insert(&piece[opening..tag_end]);
+    }
+    first.filter(|_| any)
+}
+
+/// Whether `at` lies inside an open `tag` element.
+fn inside(xml: &str, at: usize, tag: &str) -> bool {
+    let before = &xml[..at];
+    let opened = [" ", ">"]
+        .iter()
+        .filter_map(|after| before.rfind(&format!("<{tag}{after}")))
+        .max();
+    match (opened, before.rfind(&format!("</{tag}>"))) {
+        (Some(o), Some(c)) => o > c,
+        (Some(_), None) => true,
+        _ => false,
     }
 }
 
@@ -588,6 +709,7 @@ fn parse_marker(s: &str) -> Option<(Marker, usize)> {
         'D' if digits.len() == number.len() => Marker::FieldData(number.parse().ok()?),
         'F' => Marker::Footnote(number.parse().ok()?),
         'E' => Marker::Endnote(number.parse().ok()?),
+        'Q' if digits.len() == number.len() => Marker::Math(number.parse().ok()?),
         _ => return None,
     };
     Some((marker, close + MARK_CLOSE.len_utf8()))
@@ -599,6 +721,7 @@ pub fn marker_text(m: Marker) -> String {
         Marker::FieldData(n) => ('D', n as i64),
         Marker::Footnote(n) => ('F', n),
         Marker::Endnote(n) => ('E', n),
+        Marker::Math(n) => ('Q', n as i64),
     };
     format!("{MARK_OPEN}{c}{n}{MARK_CLOSE}")
 }
@@ -845,6 +968,60 @@ mod tests {
         assert!(read_notes(xml, "footnote").is_empty());
     }
 
+    const MATH_X: &str = r#"<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>"#;
+
+    fn rewrite_math(xml: &str) -> (String, Vec<Math>) {
+        let mut math = Vec::new();
+        let out = rewrite_document_xml_with(xml, &mut Vec::new(), &mut math).unwrap();
+        (out, math)
+    }
+
+    #[test]
+    fn inline_equations_become_marker_runs_in_place() {
+        let xml = format!("<w:p><w:r><w:t>a </w:t></w:r>{MATH_X}<w:r><w:t> b</w:t></w:r></w:p>");
+        let (out, math) = rewrite_math(&xml);
+        let q = marker_text(Marker::Math(0));
+        assert_eq!(
+            out,
+            format!("<w:p><w:r><w:t>a </w:t></w:r><w:r><w:t>{q}</w:t></w:r><w:r><w:t> b</w:t></w:r></w:p>")
+        );
+        assert_eq!(math.len(), 1);
+        assert_eq!(math[0].latex, "x");
+        assert!(!math[0].display);
+    }
+
+    #[test]
+    fn each_equation_of_a_display_block_gets_a_marker() {
+        let xml = format!("<w:p><m:oMathPara><m:oMathParaPr/>{MATH_X}{MATH_X}</m:oMathPara></w:p>");
+        let (out, math) = rewrite_math(&xml);
+        let (q0, q1) = (marker_text(Marker::Math(0)), marker_text(Marker::Math(1)));
+        assert_eq!(
+            out,
+            format!("<w:p><w:r><w:t>{q0}</w:t></w:r><w:r><w:t>{q1}</w:t></w:r></w:p>")
+        );
+        assert!(math.iter().all(|m| m.display));
+    }
+
+    #[test]
+    fn a_wholly_deleted_equation_stays_deleted() {
+        let del = r#"<w:del w:id="5" w:author="A" w:date="D">"#;
+        let xml = format!(
+            "<w:p><m:oMath><m:r>{del}<m:t>1</m:t></w:del></m:r><m:r>{del}<m:t>2</m:t></w:del></m:r></m:oMath></w:p>"
+        );
+        let (out, _) = rewrite_math(&xml);
+        let q = marker_text(Marker::Math(0));
+        assert_eq!(
+            out,
+            format!("<w:p>{del}<w:r><w:delText>{q}</w:delText></w:r></w:del></w:p>")
+        );
+        // Partly deleted: shown as it is.
+        let xml = format!(
+            "<w:p><m:oMath><m:r>{del}<m:t>1</m:t></w:del></m:r><m:r><m:t>2</m:t></m:r></m:oMath></w:p>"
+        );
+        let (out, _) = rewrite_math(&xml);
+        assert_eq!(out, format!("<w:p><w:r><w:t>{q}</w:t></w:r></w:p>"));
+    }
+
     #[test]
     fn markers_round_trip() {
         for m in [
@@ -853,6 +1030,8 @@ mod tests {
             Marker::Footnote(7),
             Marker::Footnote(-1),
             Marker::Endnote(42),
+            Marker::Math(0),
+            Marker::Math(17),
         ] {
             assert_eq!(split_markers(&marker_text(m)), vec![Segment::Marker(m)]);
         }
@@ -1051,6 +1230,50 @@ mod tests {
                 assert_eq!(old, new, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn equations_load_where_they_stand() {
+        // Paragraphs inside a table and an equation-only paragraph used to
+        // throw the equations onto the wrong paragraphs.
+        let body = format!(
+            concat!(
+                "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+                "<w:p><w:r><w:t>Alpha</w:t></w:r></w:p>",
+                "<w:p><m:oMathPara>{x}</m:oMathPara></w:p>",
+                "<w:p><w:r><w:t>Then </w:t></w:r>{x}<w:r><w:t> grows and the rest follows.</w:t></w:r></w:p>",
+                "<w:p><w:r><w:t>Gamma</w:t></w:r></w:p>",
+            ),
+            x = MATH_X
+        );
+        let dir = std::env::temp_dir().join(format!("doxx-math-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("math.docx");
+        std::fs::write(&path, package(&body, &[])).unwrap();
+        let doc = crate::document::load_document(&path, Default::default());
+        std::fs::remove_dir_all(&dir).ok();
+        use crate::document::DocumentElement as E;
+        let kinds: Vec<String> = doc
+            .unwrap()
+            .elements
+            .iter()
+            .map(|e| match e {
+                E::Table { .. } => "table".into(),
+                E::Paragraph { runs } => runs.iter().map(|r| r.text.as_str()).collect(),
+                E::Equation { latex, .. } => format!("eq {latex}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "table",
+                "Alpha",
+                "eq x",
+                "Then $x$ grows and the rest follows.",
+                "Gamma"
+            ]
+        );
     }
 
     #[test]

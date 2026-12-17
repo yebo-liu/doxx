@@ -11,7 +11,7 @@ use std::path::Path;
 // Import types from the models module
 use super::models::*;
 // Import I/O functions
-use super::io::{merge_display_equations, validate_docx_file};
+use super::io::validate_docx_file;
 // Import cleanup functions
 use super::cleanup::{clean_word_list_markers, estimate_page_count};
 // Import numbering management
@@ -31,10 +31,6 @@ use super::parsing::table::extract_table_data;
 // Import the preparation pass and the run walker
 use super::parsing::prep;
 use super::parsing::runs::{comment_end_id, RunWalker, WalkedParagraph};
-// Import equation processing
-use super::parsing::equation::{
-    extract_equations_from_docx, extract_inline_equation_positions, ParagraphContent,
-};
 use crate::image_extractor::ImageExtractor;
 
 /// Mutable state threaded through the document-tree walk in `load_document`.
@@ -130,7 +126,7 @@ fn load_docx(file_path: &Path, image_options: ImageOptions) -> Result<Document> 
 
     let (notes, citations) = state.walker.finish();
 
-    let (elements, display_equations_by_para) = integrate_equations(state.elements, file_path);
+    let elements = state.elements;
 
     // Post-process to group consecutive list items (only for text-based lists)
     // Word numbering-based lists are already properly formatted
@@ -138,9 +134,6 @@ fn load_docx(file_path: &Path, image_options: ImageOptions) -> Result<Document> 
 
     // Clean up Word list markers
     let elements = clean_word_list_markers(elements);
-
-    // Merge display equations into the final element list at correct positions
-    let elements = merge_display_equations(elements, display_equations_by_para);
 
     let metadata = build_metadata(file_path, file_size, state.word_count);
 
@@ -275,6 +268,7 @@ fn process_paragraph(para: &docx_rs::Paragraph, state: &mut ParsingState) {
     let WalkedParagraph {
         runs: formatted_runs,
         text_boxes: textbox_groups,
+        display_math,
     } = state.walker.paragraph(para);
 
     // The final text (tracked deletions left out) drives word count, heading
@@ -303,6 +297,14 @@ fn process_paragraph(para: &docx_rs::Paragraph, state: &mut ParsingState) {
         // and the views showing deletions keep
         state.elements.push(DocumentElement::Paragraph {
             runs: FormattedRun::consolidate_runs(formatted_runs),
+        });
+    }
+
+    // Display equations follow the paragraph's text (most stand alone).
+    for math in display_math {
+        state.elements.push(DocumentElement::Equation {
+            latex: math.latex,
+            fallback: math.fallback,
         });
     }
 
@@ -411,7 +413,14 @@ fn push_paragraph_element(
     } else if let Some(list_info) = list_info {
         push_word_list_item(formatted_runs, list_info, numbering_resolver, elements);
     } else if let Some(heading_info) = heading_info {
-        push_numbered_heading(total_text, heading_info, heading_tracker, elements);
+        let comments = heading_comments(&formatted_runs);
+        push_numbered_heading(
+            total_text,
+            heading_info,
+            comments,
+            heading_tracker,
+            elements,
+        );
     } else {
         push_heading_or_paragraph(total_text, formatted_runs, elements);
     }
@@ -472,6 +481,7 @@ fn push_word_list_item(
 fn push_numbered_heading(
     total_text: &str,
     heading_info: HeadingInfo,
+    comments: Vec<usize>,
     heading_tracker: &mut HeadingNumberTracker,
     elements: &mut Vec<DocumentElement>,
 ) {
@@ -495,7 +505,20 @@ fn push_numbered_heading(
         level: heading_info.level,
         text: heading_text,
         number,
+        comments,
     });
+}
+
+/// The comments on any shown run of a heading, once each.
+fn heading_comments(runs: &[FormattedRun]) -> Vec<usize> {
+    let mut comments: Vec<usize> = runs
+        .iter()
+        .filter(|r| !r.is_deleted())
+        .flat_map(|r| r.meta.comments.iter().copied())
+        .collect();
+    comments.sort_unstable();
+    comments.dedup();
+    comments
 }
 
 /// Fall back to text-heuristic heading detection (font weight, short length,
@@ -532,6 +555,7 @@ fn push_heading_or_paragraph(
             level,
             text: total_text.trim().to_string(),
             number: None,
+            comments: heading_comments(&formatted_runs),
         });
     } else {
         // This is a regular paragraph - consolidate runs and preserve formatting
@@ -540,127 +564,6 @@ fn push_heading_or_paragraph(
             runs: consolidated_runs,
         });
     }
-}
-
-/// Extract inline and display equations from the source file and splice them
-/// into the element stream: inline equations get woven into their paragraph's
-/// runs (wrapped in `$...$`), while display equations replace the paragraph
-/// that contained them. Returns the updated elements along with a map of
-/// paragraph-index -> display-equation-elements for later use by
-/// `merge_display_equations` (which needs it to re-align positions after
-/// list grouping and marker cleanup).
-fn integrate_equations(
-    elements: Vec<DocumentElement>,
-    file_path: &Path,
-) -> (Vec<DocumentElement>, HashMap<usize, Vec<DocumentElement>>) {
-    // Extract inline equations with their positions
-    let inline_paragraphs = extract_inline_equation_positions(file_path).unwrap_or_default();
-
-    // Extract all equations (both inline and display)
-    let equation_infos = extract_equations_from_docx(file_path).unwrap_or_default();
-
-    // Create a map of paragraph index -> display equations
-    let mut display_equations_by_para: HashMap<usize, Vec<DocumentElement>> = HashMap::new();
-
-    for eq in equation_infos.iter() {
-        if !eq.is_inline {
-            display_equations_by_para
-                .entry(eq.paragraph_index)
-                .or_default()
-                .push(DocumentElement::Equation {
-                    latex: eq.latex.clone(),
-                    fallback: eq.fallback.clone(),
-                });
-        }
-    }
-
-    // Integrate inline equations into paragraphs and insert display equations at correct positions
-    let mut elements_with_equations = Vec::new();
-    let mut para_index = 0;
-
-    for element in elements {
-        match element {
-            DocumentElement::Paragraph { runs } => {
-                para_index += 1;
-
-                // Check if this paragraph has inline equations
-                if let Some(content_items) = inline_paragraphs.get(&para_index) {
-                    // Check if there are actually any inline equations in this paragraph
-                    let has_actual_equations = content_items
-                        .iter()
-                        .any(|item| matches!(item, ParagraphContent::InlineEquation { .. }));
-
-                    if has_actual_equations {
-                        elements_with_equations.push(DocumentElement::Paragraph {
-                            runs: weave_inline_equations(content_items),
-                        });
-                    } else {
-                        // No actual equations, preserve original runs with formatting
-                        elements_with_equations.push(DocumentElement::Paragraph { runs });
-                    }
-                } else {
-                    // Check if this paragraph is actually a display equation
-                    if let Some(display_eqs) = display_equations_by_para.get(&para_index) {
-                        // This paragraph contains display equation(s)
-                        for eq in display_eqs {
-                            elements_with_equations.push(eq.clone());
-                        }
-                    } else {
-                        // Regular paragraph without equations
-                        elements_with_equations.push(DocumentElement::Paragraph { runs });
-                    }
-                }
-            }
-            _ => {
-                elements_with_equations.push(element);
-            }
-        }
-    }
-
-    (elements_with_equations, display_equations_by_para)
-}
-
-/// Reconstruct a paragraph's runs with inline equations spliced in at their
-/// correct positions, each wrapped in `$...$` delimiters.
-fn weave_inline_equations(content_items: &[ParagraphContent]) -> Vec<FormattedRun> {
-    let mut new_runs = Vec::new();
-    let mut accumulated_text = String::new();
-
-    for content in content_items {
-        match content {
-            ParagraphContent::Text(text) => {
-                accumulated_text.push_str(text);
-            }
-            ParagraphContent::InlineEquation { latex, fallback: _ } => {
-                // Flush accumulated text before equation
-                if !accumulated_text.is_empty() {
-                    new_runs.push(FormattedRun {
-                        text: accumulated_text.clone(),
-                        formatting: TextFormatting::default(),
-                        ..Default::default()
-                    });
-                    accumulated_text.clear();
-                }
-                // Add inline equation with $ delimiters
-                new_runs.push(FormattedRun {
-                    text: format!("${latex}$"),
-                    formatting: TextFormatting::default(),
-                    ..Default::default()
-                });
-            }
-        }
-    }
-
-    // Flush any remaining text
-    if !accumulated_text.is_empty() {
-        new_runs.push(FormattedRun {
-            text: accumulated_text,
-            formatting: TextFormatting::default(),
-            ..Default::default()
-        });
-    }
-
-    new_runs
 }
 
 /// Internal structure for tracking Word list information

@@ -804,4 +804,23 @@ mod tests {
             }]
         );
     }
+
+    #[test]
+    fn a_comment_on_a_heading_covers_the_heading() {
+        let mut d = doc(vec![heading(1, "Results", Some("3"))]);
+        if let crate::document::DocumentElement::Heading { comments, .. } = &mut d.elements[0] {
+            comments.push(0);
+        }
+        let l = DocLayout::build(&d, 80, &opts());
+        let comments: Vec<_> = l
+            .anchors
+            .iter()
+            .filter(|a| a.kind == AnchorKind::Comment)
+            .collect();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].id, 0);
+        assert_eq!(comments[0].start.ch, 0);
+        // Ends on the last char, as every anchor does.
+        assert_eq!(comments[0].end.ch, "3 Results".chars().count() - 1);
+    }
 }

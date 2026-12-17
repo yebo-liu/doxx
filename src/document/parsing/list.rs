@@ -419,6 +419,7 @@ mod tests {
                 level: 1,
                 text: "A Heading".to_string(),
                 number: None,
+                comments: Vec::new(),
             },
         ];
         let result = group_list_items(elements);

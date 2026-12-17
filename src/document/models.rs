@@ -190,6 +190,9 @@ pub enum DocumentElement {
         level: u8,
         text: String,
         number: Option<String>,
+        /// Comments on the heading (indices into `Document::comments`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        comments: Vec<usize>,
     },
     Paragraph {
         runs: Vec<FormattedRun>,

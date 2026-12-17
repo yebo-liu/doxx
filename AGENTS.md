@@ -46,7 +46,6 @@ src/
 
 ## Known Issues
 
-- Equation positioning (#58): Display equations may not be pixel-perfect in all documents
 - Advanced numbering (#24): Complex Word numbering schemes not fully supported
 
 ## Testing

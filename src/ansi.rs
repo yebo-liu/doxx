@@ -82,6 +82,7 @@ pub fn export_to_ansi_with_options(document: &Document, options: &AnsiOptions) -
                 level,
                 text,
                 number,
+                ..
             } => {
                 let heading_text = if let Some(number) = number {
                     format!("{number} {text}")

@@ -105,6 +105,7 @@ pub fn generate_outline(document: &Document) -> Vec<OutlineItem> {
             level,
             text,
             number,
+            ..
         } = element
         {
             let title = if let Some(number) = number {

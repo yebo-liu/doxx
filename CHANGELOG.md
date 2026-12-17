@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Documents with equations no longer lose or repeat paragraphs: equations were matched to paragraphs by counting them, which headings, tables and equation-only paragraphs threw off, so a paragraph could be replaced by another (with its comments, citations and formatting). Equations are now read where they stand, inline in their sentence or on their own line, and inside table cells too
+- Comments on headings show in the sidebar and with `]a`
+
 ### Added
 - Word 97-2003 `.doc` files open too: they are converted to `.docx` with LibreOffice when installed, else with macOS's `textutil` (text only); a `.docx` renamed `.doc` is read directly
 - Vim-style reading: a cursor with word, sentence, paragraph and heading motions, counts, `f`/`t` finds, marks, a jump list, visual selection and yank to the clipboard (OSC 52 over SSH)

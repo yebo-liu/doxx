@@ -37,7 +37,13 @@ pub(crate) fn extract_table_data(
             for content in &cell.children {
                 match content {
                     docx_rs::TableCellContent::Paragraph(para) => {
-                        let runs = walker.paragraph(para).runs;
+                        let walked = walker.paragraph(para);
+                        let mut runs = walked.runs;
+                        // A cell has no room for an equation of its own.
+                        runs.extend(walked.display_math.into_iter().map(|m| FormattedRun {
+                            text: format!(" ${}$", m.latex),
+                            ..FormattedRun::default()
+                        }));
                         let mut para_text = String::new();
                         let sep = usize::from(!cell_text.is_empty() && !cell_text.ends_with(' '));
                         let base = cell_text.chars().count() + sep;

@@ -140,6 +140,7 @@ pub fn with_notes(doc: Document) -> Document {
             level: 1,
             text: title.to_string(),
             number: None,
+            comments: Vec::new(),
         });
         for note in notes {
             sections.extend(note_paragraphs(note));
@@ -251,6 +252,7 @@ mod tests {
                     level: 1,
                     text: "Title".to_string(),
                     number: None,
+                    comments: Vec::new(),
                 },
                 DocumentElement::Paragraph {
                     runs: vec![

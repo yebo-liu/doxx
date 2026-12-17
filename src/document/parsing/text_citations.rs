@@ -572,6 +572,7 @@ mod tests {
             level: 2,
             text: text.into(),
             number: None,
+            comments: Vec::new(),
         }
     }
 

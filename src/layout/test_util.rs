@@ -42,6 +42,7 @@ pub fn heading(level: u8, text: &str, number: Option<&str>) -> DocumentElement {
         level,
         text: text.into(),
         number: number.map(String::from),
+        comments: Vec::new(),
     }
 }
 

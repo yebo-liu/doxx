@@ -370,7 +370,7 @@ doxx paper.docx --export ansi | less -R             # coloured text in a pager
 
 ## Known limitations
 
-- Display equations may not sit exactly where Word puts them, because of the docx-rs parser underneath. Equations inside table cells come out of their cells, often at the end of the document.
+- An equation on its own line inside a table cell is shown in the cell's text, as `$...$`.
 - Pictures inside table cells are not shown.
 - Captions numbered by Word list numbering, and captions not in English, are not found by `]f` and `]t`.
 - The AGU template's caption style carries an outline level, so its captions appear as headings.

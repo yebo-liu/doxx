@@ -194,7 +194,8 @@ impl Builder<'_> {
                 level,
                 text,
                 number,
-            } => self.heading(index, *level, text, number.as_deref()),
+                comments,
+            } => self.heading(index, *level, text, number.as_deref(), comments),
             DocumentElement::Paragraph { runs } => self.paragraph(index, runs),
             DocumentElement::List { items, ordered } => self.list(index, items, *ordered),
             DocumentElement::Table { table } => self.table(index, table),
@@ -236,7 +237,14 @@ impl Builder<'_> {
         }
     }
 
-    fn heading(&mut self, index: usize, level: u8, text: &str, number: Option<&str>) {
+    fn heading(
+        &mut self,
+        index: usize,
+        level: u8,
+        text: &str,
+        number: Option<&str>,
+        comments: &[usize],
+    ) {
         let (color, marker) = match level {
             1 => (Color::Yellow, "■ "),
             2 => (Color::Green, "  ▶ "),
@@ -249,6 +257,22 @@ impl Builder<'_> {
         };
         let line = self.out.lines.len();
         let block = self.begin_block(index, BlockKind::Heading(level), title.clone(), true);
+        // A comment on the heading covers the whole title.
+        let mut style = style;
+        if !comments.is_empty() {
+            let run = FormattedRun {
+                text: title.clone(),
+                meta: crate::document::RunMeta {
+                    comments: comments.to_vec(),
+                    ..crate::document::RunMeta::default()
+                },
+                ..FormattedRun::default()
+            };
+            self.anchors(block, std::slice::from_ref(&run));
+            if self.color {
+                style = style.bg(self.opts.background.comment());
+            }
+        }
         let gs = plain_graphemes(&title, style);
         let rest = " ".repeat(marker.width());
         self.wrapped(&gs, block, (marker, style), &rest);
@@ -784,21 +808,21 @@ mod anchor_tests {
                     "site",
                     RunMeta {
                         link: Some("https://x.org".into()),
-                        ..RunMeta::default()
+                        ..crate::document::RunMeta::default()
                     },
                 ),
                 meta_run(
                     "¹",
                     RunMeta {
                         note: Some(0),
-                        ..RunMeta::default()
+                        ..crate::document::RunMeta::default()
                     },
                 ),
                 meta_run(
                     "(Doe, 2020)",
                     RunMeta {
                         citation: Some(3),
-                        ..RunMeta::default()
+                        ..crate::document::RunMeta::default()
                     },
                 ),
             ],
